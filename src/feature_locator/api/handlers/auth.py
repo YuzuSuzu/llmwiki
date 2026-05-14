@@ -13,7 +13,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from feature_locator.api.constants import SESSION_COOKIE_NAME
+from feature_locator.api.constants import (
+    COOKIE_SAMESITE,
+    COOKIE_SECURE,
+    SESSION_COOKIE_NAME,
+)
 from feature_locator.api.deps import get_auth_services, get_verified_session
 from feature_locator.api.schemas.auth import (
     LoginRequest,
@@ -81,13 +85,14 @@ def login(
         raise Unauthorized("authentication failed")
 
     cookie_value = f"{result.session.session_id}.{result.plaintext_token}"
+    # ``secure`` / ``samesite`` は ``FL_COOKIE_SECURE`` 環境変数で制御 (NFR-S-04 / NFR-S-14)。
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=cookie_value,
         max_age=_COOKIE_MAX_AGE_SEC,
         httponly=True,
-        secure=False,  # 開発用、本番 HTTPS 化は T22
-        samesite="strict",
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
     return LoginResponse(

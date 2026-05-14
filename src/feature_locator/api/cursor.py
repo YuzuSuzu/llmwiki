@@ -41,11 +41,19 @@ _SECRET_BYTES: int = 32
 _SEP: bytes = b"."
 
 
+#: 起動時に ``FL_CURSOR_SECRET`` を必須にするためのフラグ環境変数 (Major-T12-2)。
+#:
+#: ``FL_REQUIRE_CURSOR_SECRET=1`` (本番) を設定すると ``FL_CURSOR_SECRET`` 未指定で
+#: ``RuntimeError`` を投げる。multi-worker / 再起動越し cursor 互換性のため。
+_REQUIRE_SECRET_ENV: str = "FL_REQUIRE_CURSOR_SECRET"
+
+
 def _resolve_secret() -> bytes:
     """秘鍵を解決する。
 
     1. 環境変数 ``FL_CURSOR_SECRET`` (hex / base64url)
     2. プロセス起動時に生成したランダム鍵 (再起動で cursor 無効化)
+       — ``FL_REQUIRE_CURSOR_SECRET=1`` 設定時は (1) 必須、欠如時 ``RuntimeError``。
     """
     raw = os.environ.get("FL_CURSOR_SECRET")
     if raw:
@@ -56,6 +64,16 @@ def _resolve_secret() -> bytes:
                 return bytes.fromhex(raw)
             except ValueError:
                 logger.warning("FL_CURSOR_SECRET decode failed; using random secret")
+    require = os.environ.get(_REQUIRE_SECRET_ENV, "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if require:
+        raise RuntimeError(
+            "FL_CURSOR_SECRET is required when FL_REQUIRE_CURSOR_SECRET is set"
+        )
     if not _SECRET_CACHE:
         _SECRET_CACHE.append(secrets.token_bytes(_SECRET_BYTES))
     return _SECRET_CACHE[0]

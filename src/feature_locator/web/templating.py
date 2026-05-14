@@ -15,14 +15,55 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Final
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
+
+#: HTML response に付与する共通セキュリティヘッダ (Major-T13-5)。
+#:
+#: ``Content-Security-Policy`` は CDN (Tailwind / Google Fonts / unpkg) を許可。
+#: CDN 排除は Critical-2 (T17 DevOps build 連携) で対応するため、本値は段階対応。
+HTML_SECURITY_HEADERS: Final[dict[str, str]] = {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    ),
+}
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """HTML response に CSP / X-Frame-Options 等を付与する middleware。"""
+
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """HTML response を判定し共通ヘッダを set する (副作用最小)。"""
+        response = await call_next(request)
+        content_type = response.headers.get("content-type", "")
+        if "text/html" in content_type.lower():
+            for name, value in HTML_SECURITY_HEADERS.items():
+                response.headers.setdefault(name, value)
+        return response
 
 #: 静的ファイル URL prefix (マジックナンバー定数化)。
 STATIC_URL_PREFIX: Final[str] = "/static"
@@ -117,6 +158,14 @@ def setup_web(app: FastAPI) -> None:
     from feature_locator.api.handlers import web as web_handler
 
     app.include_router(web_handler.router)
+
+    # HTML response 用セキュリティヘッダを最外側 middleware として追加
+    # (Major-T13-5 CSP / X-Frame-Options / X-Content-Type-Options)。
+    # add_middleware は逆順で適用されるため、setup_web は create_app の
+    # ``add_middleware`` 群より後に呼ばれること (これは現状の app.py で担保)。
+    if not getattr(app.state, "_security_headers_added", False):
+        app.add_middleware(SecurityHeadersMiddleware)
+        app.state._security_headers_added = True
 
 
 def wants_html(request: Request) -> bool:

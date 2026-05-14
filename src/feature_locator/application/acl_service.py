@@ -252,6 +252,21 @@ class AclSyncService:
             errors=errors,
         )
 
+    def enqueue_invalidation_for_sid(self, sid: str, *, reason: str) -> None:
+        """指定 SID に対する invalidation を queue に enqueue する。
+
+        Major-T15-1 の private 貫通解消用 thin wrapper。
+        SID 再利用検知ジョブなど外部の hardening service から呼ばれる前提で、
+        gateway 直接アクセス (``_gw``) を避けるための公開メソッド。
+
+        Args:
+            sid: 対象 SID。
+            reason: enqueue 理由 (``sid_reuse`` など)。
+        """
+        if not sid:
+            raise ValueError("sid must not be empty")
+        self._gw.enqueue_invalidation(sid=sid, file_id=None, reason=reason)
+
     def process_invalidation_queue(self, *, limit: int = QUEUE_BATCH) -> int:
         """``acl_invalidation_queue`` を drain して L1/L2 を invalidate する。
 

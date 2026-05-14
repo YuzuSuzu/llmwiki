@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -20,6 +21,35 @@ logger = logging.getLogger(__name__)
 #: 認証前ユーザのキー (匿名・login 試行用)。
 _ANON_USER_KEY: str = "anon"
 _ANON_SESSION_KEY: str = "none"
+
+#: ``X-Forwarded-For`` を信頼するプロキシ IP の許可リスト (環境変数経由)。
+#: カンマ区切り。空なら ``request.client.host`` を使う既定動作を維持する。
+_TRUSTED_PROXIES_ENV: str = "FL_TRUSTED_PROXIES"
+
+
+def _trusted_proxies() -> frozenset[str]:
+    """``FL_TRUSTED_PROXIES`` を解釈する (起動時 1 回ではなく request 単位の get)。"""
+    raw = os.environ.get(_TRUSTED_PROXIES_ENV, "")
+    return frozenset(p.strip() for p in raw.split(",") if p.strip())
+
+
+def _resolve_client_ip(request: Request) -> str:
+    """rate limit 用クライアント IP を解決する。
+
+    ``X-Forwarded-For`` を信頼するのは ``request.client.host`` が
+    ``FL_TRUSTED_PROXIES`` に登録されている場合のみ (NFR-S-17、Major-T12-6)。
+    """
+    client = request.client
+    fallback_ip = client.host if client and client.host else "0.0.0.0"  # noqa: S104
+    trusted = _trusted_proxies()
+    if not trusted or fallback_ip not in trusted:
+        return fallback_ip
+    xff = request.headers.get("x-forwarded-for")
+    if not xff:
+        return fallback_ip
+    # 先頭 (left-most) を「外部の元クライアント」とみなす
+    first = xff.split(",")[0].strip()
+    return first or fallback_ip
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -46,8 +76,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         session_key = (
             session.session.session_id if session is not None else _ANON_SESSION_KEY
         )
-        client = request.client
-        ip_key = client.host if client and client.host else "0.0.0.0"  # noqa: S104
+        ip_key = _resolve_client_ip(request)
 
         if container.rate_limiter.allow(
             user_key=user_key, ip_key=ip_key, session_key=session_key

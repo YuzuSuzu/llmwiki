@@ -90,8 +90,10 @@ class L1BitmapCache:
             self.miss_count += 1
             return None
         if not self._is_fresh(entry):
-            # TTL 切れは miss 扱い (削除は次回 put 時の LRU で実施)
+            # TTL 切れは即時 evict し miss 扱い (Major-T15-3、size() / LRU の精度向上)。
+            self._store.pop(sid, None)
             self.miss_count += 1
+            self.evict_count += 1
             return None
         # LRU 最新化
         self._store.move_to_end(sid)

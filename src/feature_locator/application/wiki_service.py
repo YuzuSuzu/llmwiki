@@ -25,7 +25,7 @@ import logging
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -40,6 +40,11 @@ from feature_locator.domain.ports.wiki_renderer import WikiPageRenderer
 from feature_locator.wiki.atomic_swap import append_log_line, atomic_write
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    """tz-aware の現在 UTC を、互換のため tz-naive で返す (Major-T11-1)。"""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 #: 既定の Wiki 出力ルート (NFR-S-09 配信は API 経由限定)。
 DEFAULT_WIKI_DIR: Final[Path] = Path("state/wiki")
@@ -106,7 +111,7 @@ class WikiService:
             ``WikiRenderReport``。
         """
         run_id = _make_run_id()
-        generated_at = datetime.utcnow()
+        generated_at = _utc_now_naive()
         report = WikiRenderReport(run_id=run_id, wiki_dir=str(self._wiki_dir.resolve()))
 
         # 出力ルートを準備
@@ -380,7 +385,7 @@ def _format_log_line(
 ) -> str:
     """``log.md`` 用の 1 行を整形する。"""
     safe_msg = message.replace("\n", " ").replace("|", "/")
-    timestamp = datetime.utcnow().isoformat(timespec="seconds")
+    timestamp = _utc_now_naive().isoformat(timespec="seconds")
     return (
         f"- {timestamp} | run_id={run_id} | target={target.value} "
         f"| id={identity} | status={status} | {safe_msg}"

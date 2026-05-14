@@ -303,16 +303,7 @@ def lookup_acl_cache(
     ids = [int(fid) for fid in file_ids]
     if not ids:
         return {}
-    sql = text(
-        """
-        SELECT cache_id, sid, file_id, can_read, evaluated_at
-        FROM acl_cache
-        WHERE sid = :sid AND file_id IN :ids
-        """
-    ).bindparams()
-    # SQLAlchemy の expanding bindparam を使う
-    sql = sql.bindparams()
-    # IN 句は手動展開
+    # IN 句は :id0, :id1, ... の手動展開で構築する (SQLite + 大量 ID 対応)。
     placeholders = ",".join(f":id{i}" for i in range(len(ids)))
     sql_expanded = text(
         f"SELECT cache_id, sid, file_id, can_read, evaluated_at "  # noqa: S608

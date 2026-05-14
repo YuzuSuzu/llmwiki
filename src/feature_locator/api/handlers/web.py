@@ -25,12 +25,17 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Final
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from feature_locator.api.constants import SESSION_COOKIE_NAME
+from feature_locator.api.constants import (
+    COOKIE_SAMESITE,
+    COOKIE_SECURE,
+    SESSION_COOKIE_NAME,
+)
 from feature_locator.api.deps import (
     get_audit_services,
     get_auth_services,
@@ -74,12 +79,16 @@ def _user_view(session: Any | None) -> dict[str, Any] | None:
 
 
 def _redirect_to_login(next_path: str | None = None) -> RedirectResponse:
-    """``/login`` への redirect (302) を返す。"""
+    """``/login`` への redirect (302) を返す。
+
+    ``next_path`` には ``?q=...`` 等の query を含む URL が渡されうるため、
+    ``urlencode`` で escape し ``?next=...`` を生成する (Major-T13-3 / Minor-T13-8)。
+    Open redirect 防止のためローカル絶対パスのみ許可する。
+    """
     target = LOGIN_PATH
     if next_path:
-        # Open redirect 防止: ローカル絶対パスのみ許可。
         if next_path.startswith("/") and not next_path.startswith("//"):
-            target = f"{LOGIN_PATH}?next={next_path}"
+            target = f"{LOGIN_PATH}?{urlencode({'next': next_path})}"
     return RedirectResponse(url=target, status_code=302)
 
 
@@ -129,7 +138,8 @@ def login_submit(
     response: Response,
     username: str = Form(..., min_length=1, max_length=64),
     password: str = Form(..., min_length=1, max_length=256),
-    totp_code: str = Form(default="", max_length=16),
+    # TOTP は空 (1st factor pass 後の MFA) 又は 6 桁数字。pattern で軽い検証 (Major-T12-5)。
+    totp_code: str = Form(default="", max_length=16, pattern=r"^(|\d{6})$"),
     next: str = Form(default=DEFAULT_AFTER_LOGIN_PATH, max_length=2048),
     auth_services: Any = Depends(get_auth_services),
     templates: Jinja2Templates = Depends(get_templates),
@@ -173,13 +183,14 @@ def login_submit(
     is_safe = next.startswith("/") and not next.startswith("//")
     safe_next = next if is_safe else DEFAULT_AFTER_LOGIN_PATH
     redirect = RedirectResponse(url=safe_next, status_code=302)
+    # ``secure`` / ``samesite`` は ``FL_COOKIE_SECURE`` 環境変数で制御 (NFR-S-04)。
     redirect.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=cookie_value,
         max_age=_COOKIE_MAX_AGE_SEC,
         httponly=True,
-        secure=False,  # 開発用、本番 HTTPS 化は T22
-        samesite="strict",
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
     return redirect
@@ -287,13 +298,16 @@ def impact_page(
     error_message: str | None = None
     try:
         raw = impact_service.analyze(feature_id, requesting_sid=requesting_sid)
+        # ``ImpactReport`` (domain.models.similarity) は frozen dataclass。
+        # 属性名は ``co_occurring`` (アンダースコア付き) であるため、テンプレ向け
+        # 互換キー ``cooccurring`` に rename して dict 化する (Major-T13-2 修正)。
         report = {
-            "feature_id": int(getattr(raw, "feature_id", feature_id)),
-            "feature_name": str(getattr(raw, "feature_name", "")),
-            "cooccurring": list(getattr(raw, "cooccurring", []) or []),
-            "categorized": getattr(raw, "categorized", {}) or {},
-            "archived": list(getattr(raw, "archived", []) or []),
-            "confidence": float(getattr(raw, "confidence", 0.0) or 0.0),
+            "feature_id": int(raw.feature_id),
+            "feature_name": str(raw.feature_name),
+            "cooccurring": list(raw.co_occurring),
+            "categorized": dict(raw.categorized),
+            "archived": list(raw.archived),
+            "confidence": float(raw.meta.get("confidence", 0.0) or 0.0),
         }
     except LookupError:
         logger.info("impact: feature not found", extra={"feature_id": feature_id})
@@ -413,17 +427,17 @@ def admin_audit_page(
     if not step_up_ok:
         return templates.TemplateResponse(
             request,
-            "pages/admin/users.html.j2",
+            "pages/admin/audit_log.html.j2",
             {
                 "request": request,
-                "page_title": "Admin",
+                "page_title": "Audit log",
                 "current_user": _user_view(session),
-                "users": [],
+                "audit_entries": [],
                 "step_up_required": True,
                 "active_nav": "admin",
             },
         )
-    # 監査ログ取得は T20 で本実装、ここでは件数のみ
+    # 監査ログ取得は T20 で本実装、ここでは直近 50 件 (verifier 経由)
     entries: list[dict[str, Any]] = []
     try:
         verifier = getattr(audit_services, "verifier", None)
@@ -433,12 +447,11 @@ def admin_audit_page(
         logger.exception("audit fetch failed")
     return templates.TemplateResponse(
         request,
-        "pages/admin/users.html.j2",
+        "pages/admin/audit_log.html.j2",
         {
             "request": request,
             "page_title": "Audit log",
             "current_user": _user_view(session),
-            "users": [],
             "audit_entries": entries,
             "step_up_required": False,
             "active_nav": "admin",

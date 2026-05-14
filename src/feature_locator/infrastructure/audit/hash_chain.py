@@ -19,8 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from feature_locator.audit.db_gateways import (
@@ -30,6 +31,11 @@ from feature_locator.audit.db_gateways import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1、deprecated utcnow 排除)。"""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 #: hash chain の起点 (creation genesis)。SQL 上の prev_hash NOT NULL を満たす。
 HASH_CHAIN_GENESIS: str = "0" * 64
@@ -80,12 +86,16 @@ class HashChainAuditWriter:
 
     Notes:
         単一プロセスからの直列書込みを想定 (FD-M2 writer 単一化)。
-        並列書込み時の整合性は呼出側 (audit_service) で lock を取る方針。
+        本クラスは ``threading.RLock`` で ``append`` / ``append_meta`` を直列化し、
+        AuditMiddleware など async 並列呼出でも prev_hash → row_hash の不整合
+        (NFR-S-13 偽陽性) を防ぐ。検証ジョブとの共存のため re-entrant lock。
     """
 
     def __init__(self, gateway: SqlAlchemyAuditGateway) -> None:
         """Args: gateway: ``SqlAlchemyAuditGateway``。"""
         self._gw = gateway
+        #: writer / verifier の直列化用 re-entrant lock。
+        self._chain_lock: threading.RLock = threading.RLock()
 
     def append(
         self,
@@ -113,40 +123,46 @@ class HashChainAuditWriter:
 
         Returns:
             新規 ``audit_id``。
+
+        Notes:
+            ``_chain_lock`` で ``get_last_audit_row`` → ``insert_audit_row`` を
+            critical section として保護し、並列書込み時の prev_hash 取得競合
+            (NFR-S-13 整合性違反偽陽性) を防ぐ。
         """
-        last = self._gw.get_last_audit_row()
-        prev_hash = last.row_hash if last is not None else HASH_CHAIN_GENESIS
-        metadata_dict = dict(metadata) if metadata else {}
-        ts_str = (ts or datetime.utcnow()).isoformat(timespec="seconds")
+        with self._chain_lock:
+            last = self._gw.get_last_audit_row()
+            prev_hash = last.row_hash if last is not None else HASH_CHAIN_GENESIS
+            metadata_dict = dict(metadata) if metadata else {}
+            ts_str = (ts or _utc_now_naive()).isoformat(timespec="seconds")
 
-        payload = {
-            "action": action,
-            "user_id": user_id,
-            "resource_type": resource_type,
-            "resource_id": resource_id,
-            "allowed": bool(allowed),
-            "query_hash": query_hash,
-            "metadata": metadata_dict,
-            "ts": ts_str,
-        }
-        row_hash = compute_row_hash(prev_hash=prev_hash, payload=payload)
-        metadata_json = json.dumps(
-            metadata_dict, sort_keys=True, ensure_ascii=False, default=str
-        )
+            payload = {
+                "action": action,
+                "user_id": user_id,
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+                "allowed": bool(allowed),
+                "query_hash": query_hash,
+                "metadata": metadata_dict,
+                "ts": ts_str,
+            }
+            row_hash = compute_row_hash(prev_hash=prev_hash, payload=payload)
+            metadata_json = json.dumps(
+                metadata_dict, sort_keys=True, ensure_ascii=False, default=str
+            )
 
-        entry = AuditInsert(
-            user_id=user_id,
-            action=action,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            allowed=bool(allowed),
-            query_hash=query_hash,
-            metadata_json=metadata_json,
-            prev_hash=prev_hash,
-            row_hash=row_hash,
-            ts=ts_str,
-        )
-        return self._gw.insert_audit_row(entry)
+            entry = AuditInsert(
+                user_id=user_id,
+                action=action,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                allowed=bool(allowed),
+                query_hash=query_hash,
+                metadata_json=metadata_json,
+                prev_hash=prev_hash,
+                row_hash=row_hash,
+                ts=ts_str,
+            )
+            return self._gw.insert_audit_row(entry)
 
     def append_meta(
         self,
@@ -156,50 +172,62 @@ class HashChainAuditWriter:
         target_range: str | None = None,
         ts: datetime | None = None,
     ) -> int:
-        """``audit_meta_log`` に hash chain で append する (監査閲覧操作)。"""
-        last_hash = self._gw.get_last_audit_meta_hash() or HASH_CHAIN_GENESIS
-        ts_str = (ts or datetime.utcnow()).isoformat(timespec="seconds")
-        payload = {
-            "actor_user_id": actor_user_id,
-            "action": action,
-            "target_range": target_range,
-            "ts": ts_str,
-        }
-        row_hash = compute_row_hash(prev_hash=last_hash, payload=payload)
-        entry = AuditMetaInsert(
-            actor_user_id=actor_user_id,
-            action=action,
-            target_range=target_range,
-            prev_hash=last_hash,
-            row_hash=row_hash,
-            ts=ts_str,
-        )
-        return self._gw.insert_audit_meta(entry)
+        """``audit_meta_log`` に hash chain で append する (監査閲覧操作)。
+
+        Notes:
+            ``append`` と同じ ``_chain_lock`` で直列化する (NFR-S-13)。
+        """
+        with self._chain_lock:
+            last_hash = self._gw.get_last_audit_meta_hash() or HASH_CHAIN_GENESIS
+            ts_str = (ts or _utc_now_naive()).isoformat(timespec="seconds")
+            payload = {
+                "actor_user_id": actor_user_id,
+                "action": action,
+                "target_range": target_range,
+                "ts": ts_str,
+            }
+            row_hash = compute_row_hash(prev_hash=last_hash, payload=payload)
+            entry = AuditMetaInsert(
+                actor_user_id=actor_user_id,
+                action=action,
+                target_range=target_range,
+                prev_hash=last_hash,
+                row_hash=row_hash,
+                ts=ts_str,
+            )
+            return self._gw.insert_audit_meta(entry)
 
 
 def verify_chain(
-    gateway: SqlAlchemyAuditGateway, *, from_audit_id: int | None = None
+    gateway: SqlAlchemyAuditGateway,
+    *,
+    from_audit_id: int | None = None,
+    expected_prev_hash: str | None = None,
 ) -> ChainVerificationResult:
     """``audit_log`` チェーン全体の整合性を検証する。
 
     Args:
         gateway: ``SqlAlchemyAuditGateway``。
         from_audit_id: 検証開始 ``audit_id`` (None なら全件)。
+        expected_prev_hash: 起点行で期待される ``prev_hash`` (anchor)。
+            ``from_audit_id`` 指定時に外部 anchor から提供することで、
+            起点直前の改ざんも検知可能になる (Major-T16-4)。
 
     Returns:
         ``ChainVerificationResult``。
 
     Notes:
-        - ``from_audit_id`` 指定時は、その行の ``prev_hash`` を anchor 扱いとして
-          検証を始める (途中再開対応、ADR-013)。
+        - ``from_audit_id`` 指定時かつ ``expected_prev_hash=None`` の場合は、
+          後方互換のため起点行の ``prev_hash`` を anchor として受け入れる
+          (途中再開対応、ADR-013)。
         - 1 件目で不一致 → ``first_broken_audit_id`` に該当 ID を格納し ``ok=False``。
     """
     checked = 0
-    prev_hash: str | None = None
+    prev_hash: str | None = expected_prev_hash
     for row in gateway.iter_audit_rows(from_id=from_audit_id):
         # 起点行の prev_hash 期待値
         if prev_hash is None:
-            prev_hash = row.prev_hash  # anchor accept
+            prev_hash = row.prev_hash  # anchor accept (後方互換)
         if row.prev_hash != prev_hash:
             return ChainVerificationResult(
                 ok=False,

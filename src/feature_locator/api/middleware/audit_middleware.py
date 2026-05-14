@@ -17,6 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import sqlalchemy.exc
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -59,6 +60,10 @@ class AuditMiddleware(BaseHTTPMiddleware):
             user_id = session.user.user_id if session else None
             action = f"{request.method.upper()} {path}"
             allowed = response.status_code < 400
+            obo_flag = bool(getattr(request.state, "obo", False))
+            metadata: dict[str, str] = {"status_code": str(response.status_code)}
+            if obo_flag:
+                metadata["obo"] = "1"
             container.audit_services.audit_service.record_event(
                 action=action,
                 user_id=user_id,
@@ -66,9 +71,11 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 resource_id=None,
                 allowed=allowed,
                 query=None,
-                metadata={"status_code": str(response.status_code)},
+                metadata=metadata,
             )
-        except Exception:
+        except (sqlalchemy.exc.SQLAlchemyError, RuntimeError, ValueError, LookupError):
+            # 監査記録の失敗で API 応答を落とさない (NFR-R-01)。例外型を絞り、
+            # 想定外の例外は再投擲して可視化する (Major-T12-3 緩和)。
             logger.exception("audit middleware write failed (non-fatal)")
         return response
 

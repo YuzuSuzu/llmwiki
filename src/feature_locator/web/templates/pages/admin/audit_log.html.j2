@@ -1,0 +1,91 @@
+{#-
+  監査ログ閲覧 (FR-19、NFR-S-13)
+  - h1 必須 (a11y Critical)
+  - step-up MFA 必須前提 (handler 側でガード)
+  - 1 行 = audit_log 1 件 (row_hash 末尾 8 桁で改ざん検知 UI)
+  - 表示項目は AuditListResponse スキーマ + 監査 iter rows と同型
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter">
+  <header class="mb-8">
+    <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">監査ログ</h1>
+    <p class="text-body-default text-on-surface-variant max-w-3xl">
+      Feature Locator の全リクエストを ``audit_log`` テーブル (hash chain) で記録します。
+      row_hash の末尾 8 桁を表示し、整合性検証は ``POST /admin/audit-log/verify`` から実行できます。
+    </p>
+  </header>
+
+  {% if step_up_required %}
+  {% from "macros/flash.html.j2" import flash %}
+  {{ flash('warning', 'この画面の操作には再認証 (TOTP) が必要です。', 'audit-step-up-required-banner') }}
+  {% include "partials/step_up_mfa_modal.html.j2" %}
+  {% else %}
+
+  <section aria-labelledby="audit-table-heading"
+           class="bg-surface-card border border-outline-variant rounded-xl overflow-hidden shadow-sm">
+    <h2 id="audit-table-heading" class="visually-hidden">監査ログ一覧</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse">
+        <caption class="visually-hidden">
+          直近 {{ audit_entries|length }} 件の監査イベント (action / actor / row_hash)
+        </caption>
+        <thead>
+          <tr class="bg-surface-container-low border-b border-outline-variant">
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">audit_id</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">時刻 (UTC)</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">action</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">user_id</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">resource</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">allowed</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">row_hash (末尾 8)</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-outline-variant text-body-default text-on-surface">
+          {% if audit_entries %}
+            {% for e in audit_entries %}
+            <tr class="hover:bg-surface-container-lowest transition-colors">
+              <td class="p-4 font-monospace-path text-monospace-path text-on-surface-variant">
+                {{ e.audit_id }}
+              </td>
+              <td class="p-4 text-on-surface-variant">{{ e.ts }}</td>
+              <td class="p-4">{{ e.action }}</td>
+              <td class="p-4 text-on-surface-variant">{{ e.user_id if e.user_id is not none else '-' }}</td>
+              <td class="p-4 text-on-surface-variant">
+                {% if e.resource_type %}
+                  {{ e.resource_type }}{% if e.resource_id is not none %} / {{ e.resource_id }}{% endif %}
+                {% else %}
+                  -
+                {% endif %}
+              </td>
+              <td class="p-4 text-center">
+                {% if e.allowed %}
+                <span aria-label="allowed" class="material-symbols-outlined text-primary text-[18px]">check_circle</span>
+                {% else %}
+                <span aria-label="denied" class="material-symbols-outlined text-warning-amber text-[18px]">cancel</span>
+                {% endif %}
+              </td>
+              <td class="p-4 font-monospace-path text-monospace-path text-on-surface-variant">
+                {% set rh = e.row_hash or '' %}
+                {{ rh[-8:] if rh else '-' }}
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="7" class="p-8 text-center text-body-default text-on-surface-variant">
+                監査ログがありません。
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {% from "macros/pagination.html.j2" import pager %}
+    {{ pager(None, None, "Showing %d entries"|format(audit_entries|length)) }}
+  </section>
+
+  {% endif %}
+</div>
+{% endblock %}

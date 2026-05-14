@@ -21,13 +21,18 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 from feature_locator.audit.db_gateways import SqlAlchemyAuditGateway
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1)。"""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 #: audit anchor 同期間隔 (秒、定数化)。
 AUDIT_ANCHOR_SYNC_INTERVAL_SEC: int = 3600
@@ -79,7 +84,7 @@ class LocalFileAnchor:
         self._dir = Path(anchor_dir)
 
     def submit(self, payload: AnchorPayload) -> None:
-        """JSON 1 ファイルに書き出す (atomic write)。"""
+        """JSON 1 ファイルに書き出す (atomic write、Major-T16-2 で tmp cleanup 追加)。"""
         self._dir.mkdir(parents=True, exist_ok=True)
         safe_ts = payload.ts.replace(":", "-")
         target = self._dir / f"{safe_ts}_audit_{payload.audit_id}.json"
@@ -89,8 +94,13 @@ class LocalFileAnchor:
             "row_hash": payload.row_hash,
             "ts": payload.ts,
         }
-        tmp.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(target)
+        try:
+            tmp.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(target)
+        except OSError:
+            # replace 失敗 / write 失敗時に tmp ファイル残骸を残さない (T11 atomic_swap 整合)
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 class HttpAnchor:
@@ -145,7 +155,7 @@ class AnchorSyncService:
         payload = AnchorPayload(
             audit_id=last.audit_id,
             row_hash=last.row_hash,
-            ts=datetime.utcnow().isoformat(timespec="seconds"),
+            ts=_utc_now_naive().isoformat(timespec="seconds"),
         )
 
         last_err: Exception | None = None

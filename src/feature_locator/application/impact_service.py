@@ -301,11 +301,31 @@ class ImpactAnalysisService:
         return _AclFilter(visible_file_ids=set(visible))
 
     def _resolve_visible_sync(self, sid: str) -> set[int]:
-        """``AclQueryService.get_visible_file_ids`` (async) を同期実行する。"""
+        """``AclQueryService.get_visible_file_ids`` (async) を同期実行する。
+
+        FastAPI ハンドラなど既に event loop が走るスレッドから呼ばれた場合は、
+        ``asyncio.run`` がネスト不可で ``RuntimeError`` を投げるため、別 thread に
+        loop を立てて実行する (``concurrent.futures`` 経由)。
+        本サービス自体の async 化は API 後方互換のため未実施 (Major-T10-4)。
+        """
         if self._acl is None:
             return set()
-        coroutine = self._acl.get_visible_file_ids(sid)  # type: ignore[attr-defined]
-        return asyncio.run(coroutine)
+
+        def _runner() -> set[int]:
+            coroutine = self._acl.get_visible_file_ids(sid)  # type: ignore[attr-defined,union-attr]
+            return asyncio.run(coroutine)
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # event loop が存在しない (CLI 等) → 直接 asyncio.run で良い
+            return _runner()
+        # event loop 内 (FastAPI ハンドラ等) → 別 thread で完結させる
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_runner)
+            return future.result()
 
     @staticmethod
     def _recency_to_score(

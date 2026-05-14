@@ -16,7 +16,7 @@ import-linter 整合:
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -120,7 +120,9 @@ class MarkdownWikiRenderer:
         self._wiki_dir = Path(wiki_dir)
         self._gateway = gateway
         self._run_id = run_id
-        self._generated_at = (generated_at or datetime.utcnow()).isoformat(timespec="seconds")
+        # tz-aware UTC を取得し tz-naive で出力 (Major-T11-1、deprecated utcnow 排除)。
+        now_aware = generated_at or datetime.now(UTC).replace(tzinfo=None)
+        self._generated_at = now_aware.isoformat(timespec="seconds")
 
     # ------------------------------------------------------------------
     # WikiPageRenderer Protocol 実装

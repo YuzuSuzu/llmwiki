@@ -18,7 +18,7 @@ import subprocess
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from feature_locator.application.acl_service import (
@@ -33,6 +33,11 @@ from feature_locator.infrastructure.cache.acl_cache_orchestrator import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1)。"""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 #: drift 検知の実行間隔 (時間)、定数化 (FR-15)。
 DRIFT_CHECK_INTERVAL_HOURS: int = 24
@@ -95,12 +100,12 @@ class DriftDetectionJob:
         """drift 検知 1 回分。
 
         Args:
-            now: 実行時刻 (省略時は ``datetime.utcnow()``)。
+            now: 実行時刻 (省略時は現在 UTC、tz-naive)。
 
         Returns:
             ``DriftDetectionReport``。
         """
-        ran_at = now or datetime.utcnow()
+        ran_at = now or _utc_now_naive()
         files = self._all_sync_files()
         drifted_paths = self._acl.sync_service.detect_drift(files)
 
@@ -207,12 +212,12 @@ class SidReuseDetectionJob:
             except Exception:
                 logger.exception("invalidate_sid failed", extra={"sid": sid})
             # invalidation queue へ通知 (sync の drain で他プロセスにも伝播)
+            # ``AclSyncService.enqueue_invalidation_for_sid`` 経由で private
+            # 属性貫通を回避する (Major-T15-1)。
             if self._sync is not None:
                 try:
-                    self._sync._gw.enqueue_invalidation(  # noqa: SLF001
-                        sid=sid, file_id=None, reason="sid_reuse"
-                    )
-                except Exception:
+                    self._sync.enqueue_invalidation_for_sid(sid, reason="sid_reuse")
+                except (RuntimeError, ValueError):
                     logger.exception(
                         "enqueue sid_reuse invalidation failed",
                         extra={"sid": sid},
@@ -273,7 +278,18 @@ class WfpPreflightCheck:
         rule_name: str = WFP_EXPECTED_RULE_NAME,
         netsh_path: str = "netsh",
     ) -> None:
-        """Args: rule_name / netsh_path。"""
+        """Args: rule_name / netsh_path。
+
+        Raises:
+            ValueError: ``rule_name`` に空文字 / 制御文字 / ``"`` ``\\`` 等が
+                含まれる場合 (Minor-T16-3、subprocess 引数のサニタイズ)。
+        """
+        if not rule_name or not all(
+            ch.isalnum() or ch in {"-", "_", "."} for ch in rule_name
+        ):
+            raise ValueError(
+                "rule_name must be alphanumeric (with - _ .) and non-empty"
+            )
         self._rule_name = rule_name
         self._netsh = netsh_path
 

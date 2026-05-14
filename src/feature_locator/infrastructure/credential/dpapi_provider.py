@@ -17,6 +17,7 @@ TOTP secret / Anchor 鍵 / Backup 鍵を機密保管する。
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Literal, Protocol
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,19 @@ _CRYPTPROTECT_LOCAL_MACHINE: int = 0x4
 
 #: ``CryptProtectData`` の ``CRYPTPROTECT_UI_FORBIDDEN`` フラグ値 (対話禁止)。
 _CRYPTPROTECT_UI_FORBIDDEN: int = 0x1
+
+#: DPAPI OptionalEntropy 環境変数名 (Major-T16-3 / Minor-T16-5)。
+#: 設定されていれば ``utf-8`` バイト列を entropy として用いることで、
+#: 同一マシン上の他プロセスからの ``CryptUnprotectData`` を防ぐ。
+_DPAPI_ENTROPY_ENV: str = "FL_DPAPI_ENTROPY"
+
+
+def _resolve_entropy() -> bytes | None:
+    """``FL_DPAPI_ENTROPY`` を解決する (未設定なら None)。"""
+    raw = os.environ.get(_DPAPI_ENTROPY_ENV)
+    if not raw:
+        return None
+    return raw.encode("utf-8")
 
 
 class CredentialProvider(Protocol):
@@ -93,8 +107,10 @@ class DpapiCredentialProvider:
         if scope == "machine":
             flags |= _CRYPTPROTECT_LOCAL_MACHINE
         # CryptProtectData(DataIn, DataDescr, OptionalEntropy, Reserved, PromptStruct, Flags)
+        # entropy が設定されていれば同マシン上の他プロセスからの復号を防ぐ (Major-T16-3)。
+        entropy = _resolve_entropy()
         blob = _win32crypt.CryptProtectData(
-            plain, "feature_locator", None, None, None, flags
+            plain, "feature_locator", entropy, None, None, flags
         )
         return bytes(blob)
 
@@ -112,8 +128,10 @@ class DpapiCredentialProvider:
         if not _PYWIN32_CRYPT_AVAILABLE or _win32crypt is None:
             raise RuntimeError("pywin32 not available; cannot DPAPI unprotect")
         try:
+            # entropy が protect 時に使われていれば、復号にも同じ entropy が必要 (Major-T16-3)。
+            entropy = _resolve_entropy()
             _desc, data = _win32crypt.CryptUnprotectData(
-                blob, None, None, None, _CRYPTPROTECT_UI_FORBIDDEN
+                blob, entropy, None, None, _CRYPTPROTECT_UI_FORBIDDEN
             )
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"CryptUnprotectData failed: {exc}") from exc

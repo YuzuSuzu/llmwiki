@@ -3,9 +3,10 @@
 | 項目 | 内容 |
 |---|---|
 | ドキュメント ID | ARCH-001 |
-| バージョン | **0.3** |
+| バージョン | **0.4 (v1.0 連動更新)** |
 | 作成日 | 2026-05-14 |
-| 出典要件 | `01_requirements.md` v0.6 |
+| 最終更新 | 2026-05-14 (要件 v1.0 連動: 業務固有辞書の構築方式を AI 自動発見に変更、業務担当者ヒアリング廃止) |
+| 出典要件 | `01_requirements.md` **v1.0** (v0.6 基盤、v0.7 で表現修正、v0.8/0.9 step-up MFA、v1.0 で FR-33 改訂 + FR-35 新規) |
 | ステータス | レビュー待ち |
 
 ## 改訂履歴
@@ -14,6 +15,7 @@
 |---|---|---|
 | 0.1 | 2026-05-14 | 初版（要件 v0.6 に基づくアーキテクチャ提案）|
 | 0.2 | 2026-05-14 | Arch Iter1 Socratic 反映: Hexagonal 3 ポート縮退、「物理的禁止」修正、audit_log 外部 anchor sync、DPAPI 鍵エスクロー非採用、AD 障害マトリクス追加、WFP プリフライト、Bitmap snapshot、Wiki atomic swap、target_roots Read-Only ポリシー、SQLite WAL 運用方針 |
+| **0.4** | 2026-05-14 | **要件 v1.0 連動更新（surgical）**: 出典を v1.0 に更新 / §15 ロードマップ表「業務固有辞書 + gold-set 拡充」を「**FR-35 AI 自動発見ジョブ** + gold-set 拡充」に補正（業務担当者ヒアリングは v1.0 で廃止）。コンポーネント図・データフロー・ADR には影響なし。 |
 | **0.3** | 2026-05-14 | **Arch Iter2 Socratic 反映**:<br>・**DIP 修正**: Application 層 DI で AccessControlledRepository を具象依存から切り離す<br>・**Bitmap snapshot 削除**: L2 から毎回再構築、コールドスタート対策は L2 並列再構築で対処<br>・WFP プリフライト = ルール存在確認のみ（疎通確認は含まない）<br>・SQLite WAL writer 直列化を正確に記述（専用接続でも writer は 1 つ）<br>・audit_log を非同期キュー + バッチ書込に設計変更<br>・RTO 8 時間の規模前提明示（1〜10 万ファイル）<br>・AD 障害時の Codex CLI 即死を §17 に追記<br>・Office 一時ファイル対策: Scanner は読込前にローカルコピーしてから変換<br>・Clock / Random / FileSystem を Port 化（テスト決定論性）<br>・具象クラスのテストフック (環境変数フラグ) 追加<br>・anchor sync は内部 LAN 限定 (egress 拡大しない)<br>・サイドチャネル統計検出力 AC は機能設計書に持ち越し<br>・要件 v0.6 「物理的禁止」表現の v0.7 同期作業を引き継ぎに追記 |
 
 ---
@@ -1223,7 +1225,7 @@ DPAPI マシン鍵が消失した場合、バックアップ自体は復号不�
 
 ```mermaid
 graph LR
-  PoC[v1.0 PoC<br/>FTS5 + LocalFs + UNC] --> Prod[v1.x 本番<br/>業務固有辞書 + gold-set 拡充]
+  PoC[v1.0 PoC<br/>FTS5 + LocalFs + UNC] --> Prod[v1.x 本番<br/>FR-35 AI 自動発見ジョブ + gold-set 拡充]
   Prod --> V2[v2.0 ベクトル拡張<br/>VectorSemanticEngine 追加]
   Prod --> V3[v2.0 SharePoint<br/>SharePointBackend 追加]
   V2 --> V4[v3.0 マルチサーバ<br/>HA + Active-Standby]
@@ -1235,7 +1237,7 @@ graph LR
 | 段階 | 主な追加 | 変更不要箇所 |
 |---|---|---|
 | v1.0 PoC | FTS5、LocalFs、UNC、自前認証 | - |
-| v1.x 本番 | NFR-O-05 再校正、gold-set 拡充 | スキーマ、API |
+| v1.x 本番 | NFR-O-05 再校正、**FR-35 AI 自動発見ジョブで業務固有辞書を構築**、gold-set 拡充 | スキーマ、API |
 | v2.0 ベクトル | `VectorSemanticEngine` 実装、`feature_embeddings` テーブル | NFR-C-07 抽象境界 |
 | v2.0 SharePoint | `SharePointBackend` + `GraphAclProvider` 実装 | NFR-C-06/08 抽象境界 |
 | v3.0 HA | Active-Standby（SQLite → PostgreSQL 移行も検討）| ハンドラ、ドメイン |

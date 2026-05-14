@@ -1,0 +1,67 @@
+# Feature Locator — pre-commit hooks
+# 適用範囲: src/ tests/ tools/ + ルート設定ファイル
+# 前提:
+#   - 開発者の venv に本リポジトリを editable install 済み (pip install -e .[dev,windows])
+#   - pre-commit ツールは別途インストール (pip install pre-commit) — pyproject 依存外
+# 設計方針:
+#   - ruff / mypy / import-linter は pyproject.toml の dev extras 経由でローカル実行 (language: system)
+#     新規依存をリポジトリに持ち込まないため、hook の自前 venv は使用しない
+#   - 標準系の汎用 hook のみ pre-commit-hooks リポジトリから取得 (バージョンピン留め)
+#   - hook の追加・変更は本ファイルでのみ管理 (NFR-M-10 / Workflow Rules 準拠)
+
+default_language_version:
+  python: python3.11
+
+# ピン留め: hook の rev は固定 (latest 禁止)
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^doc/
+      - id: end-of-file-fixer
+        exclude: ^doc/
+      - id: check-yaml
+        args: ["--allow-multiple-documents"]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+
+  # 以下は editable install 済みのローカル環境を再利用する (language: system)
+  # → 新規依存追加なし。バージョンは pyproject.toml の dev extras で管理:
+  #     ruff>=0.5,<1.0 / mypy>=1.10,<2.0 / import-linter>=2.0,<3.0
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check (lint)
+        entry: python -m ruff check
+        language: system
+        types_or: [python, pyi]
+        require_serial: false
+        files: ^(src|tests|tools)/
+
+      - id: ruff-format
+        name: ruff format
+        entry: python -m ruff format
+        language: system
+        types_or: [python, pyi]
+        require_serial: false
+        files: ^(src|tests|tools)/
+
+      - id: mypy
+        name: mypy (strict)
+        entry: python -m mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+        # mypy.ini の設定を使用 (引数なしで全体走査)
+        files: ^src/
+
+      - id: import-linter
+        name: import-linter (NFR-M-10 境界契約)
+        entry: python -m importlinter lint
+        language: system
+        pass_filenames: false
+        # .importlinter の contract を強制
+        files: ^(src/|\.importlinter$|pyproject\.toml$)

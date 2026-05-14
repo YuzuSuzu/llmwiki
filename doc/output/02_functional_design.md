@@ -3,10 +3,10 @@
 | 項目 | 内容 |
 |---|---|
 | ドキュメント ID | FD-001 |
-| バージョン | **0.3 (Final Draft)** |
+| バージョン | **0.4 (v1.0 連動更新)** |
 | 作成日 | 2026-05-14 |
-| 最終更新 | 2026-05-14 |
-| 出典 | `01_requirements.md` v0.9（v0.8 step-up MFA / v0.9 AC-46 ポジティブパス追加を反映）/ `04_architecture.md` v0.3 |
+| 最終更新 | 2026-05-14 (要件 v1.0 連動: FR-33 AI 自動発見化、FR-35 新規、Q-16 解決、NFR-O-05 (1) 改訂をクロスリファレンス) |
+| 出典 | `01_requirements.md` **v1.0**（v0.8 step-up MFA / v0.9 AC-46 / v1.0 FR-33 改訂 + FR-35 新規）/ `04_architecture.md` v0.3 |
 | ステータス | DR Iter2 反映済（Critical step-up MFA + Major 7 + Minor 5）|
 | スコープ | バックエンド中心（UI ワイヤフレームは Stitch に委譲） |
 | 次フェーズ | `03_api_design.md`（OpenAPI 仕様）、UI 設計（Stitch 出力反映） |
@@ -17,6 +17,7 @@
 |---|---|---|
 | 0.1 | 2026-05-14 | 初版（要件 v0.6 + アーキ v0.3 を機能設計に落とす）。UI ワイヤは別系統。バックエンドのモジュール構成・クラス図・DDL・アルゴリズム・データフロー・Port 仕様・画面遷移シーケンス・設定値・audit_log キュー・コールドスタート対策を網羅。 |
 | 0.2 | 2026-05-14 | DR Iter1 指摘（Critical 5 + Major 8 + Minor 5 + 要件カバレッジ補強 7）を全件反映。**Critical**: ①DDL 宣言順を依存逆順に並び替え (folders→files→features→ACL→FTS→集計→users→audit)、②部分 INDEX に対応するクエリ例を §4 に明示、③`raw_fts` の AFTER INSERT/DELETE/UPDATE トリガを §3.2 に追加、④`file_groups.representative_file_id NULL` 化＋二段手順を §3.3 と §4.6 に明記、⑤`/similar-features` の `visible_files`/`visible_features` 利用とサイドチャネル検証を §5.2 / §11.5 に追加。**Major**: ①StorageBackend に `open_read_stream`、`staging.py` クラス図と staging 戦略を §2/§4 に追加、②接続毎 PRAGMA を §3.5 に明示、③F1≥0.7 gold-set 運用を §11、④編集距離は bk-tree 採用 (§4.2)、⑤audit `last_row_hash` の in-memory キャッシュ + anchor 用 RO 接続分離 (§7.2)、⑥thundering herd ベンチ手順 (§11.6)、⑦§1.2 を表形式分離+NTFS ACL 表追加、⑧`certificate_pinning:false` 起動拒否 (§9.7)。**Minor**: HMAC 鍵 DPAPI 保管 / `FOLDER_KIND_PRIOR` 外出し / 画面数注記 / 障害注入フィクスチャ名 / `access_denied` 統一。**要件カバレッジ補強**: FR-20 drift 検知 / FR-28 copy_event 3 形式 / FR-30 /feature-projects / NFR-S-16 FTS5 物理隔離 / NFR-S-24/25 Read-Only lint / NFR-R-09 staging / ADR-015 snapshot 非採用を §4/§5/§9/§11 にクロスリファレンス。 |
+| **0.4** | **2026-05-14** | **要件 v1.0 連動更新（surgical）**: §1 出典を v1.0 に更新 / §4.3 分類器の「監査」記述に FR-35 AI 自動発見ジョブの注記を追加 / §9.6 `classifier.business_layer_store` 欄に「FR-35 AI 自動発見ジョブにより管理者承認で書込（step-up MFA 必須）」を追記 / アルゴリズム本体・DDL・受入条件には影響なし（業務固有層のロード経路は不変、書込トリガのみ AI 自動発見に切替）。 |
 | **0.3** | **2026-05-14** | **DR Iter2 指摘（Critical 1 / Major 7 / Minor 5）を全件反映。** **Critical (step-up MFA / FR-34 / NFR-S-26 / AC-45・AC-46 反映)**: 要件 v0.8/v0.9 で追加された step-up MFA が機能設計に完全欠落していた点を全章で解消。①AuthN ミドルウェアに `step_up_required(action)` 追加（§2.3）、②AdminApplication に step-up 検証を前段配置 + 新規 `StepUpService` を `domain/services/` に追加（§2.4 / §2.5）、③`sessions` テーブルに `last_totp_at` / `step_up_verified_at` を追加（§3.5）、④管理者ユーザ管理シーケンスに step-up モーダル経路を追加（§6.5）、⑤`auth.step_up_ttl_seconds=300` と `auth.step_up_required_actions`（監査閲覧含む拡張 5 アクション）を §9.2 に外出し、⑥`step_up_mfa_required` を ERROR_MAP に追加（§10.2）、⑦step-up 専用テスト 8 件を §11 に追加（50→58 ケース）。**Major (7 件)**: M1 `files` に `body TEXT` 列を初期 DDL から導入し `raw_fts_after_update_content` トリガの前方依存を解消（§3.1）/ M2 bk-tree 30 秒の根拠を定量化（ノード追加 O(log N)・最悪 O(N)、N=10 万シード分布、§11.6 合格基準を §4.2）/ M3 `AccessControlledRepository` に `has_feature_access` / `get_visible_feature_ids` を明記し SQL クエリ例を §3.2 / §2.5 に追加 / M4 `asyncio.Semaphore(8)` と sync/async mix の整理（`asyncio.to_thread` 明記 + 8 並列 × 25ms = 200ms 試算、§8.2）/ M5 AuditWriter の単一性をファイルロック `state/audit/writer.lock` で物理担保 + stale lock cleanup（§7.2）/ M6 dummy delay の実装パターン明記（p50 基準 50ms 固定遅延、rdtsc 計測、3 母集団 × 100 サンプル × p95 ≤ 50ms、§10.3）/ M7 `PostConditionValidator` クラス図 + cache key + NFC 正規化を §2 に追加。**Minor (5 件)**: §1.1 出典を v0.9 に更新 / §3.5 `step_up_verified_at` 確認 / §3.6 `audit_log.action` に CHECK 制約 / 付録 B を §11.7.1 への相互参照に縮退（DRY）/ §0 目次に §4.7 / §4.8 / §4.9 アンカーを追加。 |
 
 ---
@@ -1355,7 +1356,7 @@ algorithm classify(file: File) -> int:
 
 **辞書バージョニング**: `dictionary_version` を `feature_mentions.classifier_version` と突合。一致しないエントリは `reclassify_stale_job` で再分類（夜間 cron、`daily` バッチ末尾）。
 
-**監査**: 業務固有層の変更は `audit_log` に `action='dict_business_update'` で記録（NFR-O-05）。
+**監査**: 業務固有層の変更は `audit_log` に `action='dict_business_update'` で記録（NFR-O-05）。**v1.0 反映**: 業務固有層の語彙は **FR-35 AI 自動発見ジョブ**（Codex CLI / Azure OpenAI が `other` 多発フォルダから候補語を提案 → 管理者が step-up MFA 経由で承認）によって追加される。業務担当者ヒアリングは廃止。承認/拒否はいずれも `audit_log` に記録（`action='dict_business_update'`、提案ソースは `metadata.proposal_source='ai_auto_discovery'`）。
 
 ### 4.4 ランキング (TF-IDF + recency + folder_kind + project_relevance)
 
@@ -2479,7 +2480,7 @@ def _fetch_l2_rows_sync(self, sid: str) -> list[Row]:
 | `classifier.dictionary_version` | int | 1 | 変更時 `feature_mentions.classifier_version` 突合 + 再分類ジョブ |
 | `classifier.rebuild_on_version_change` | bool | true | NFR-O-05 |
 | `classifier.general_layer.*` | dict | (省略) | リポジトリ管理 |
-| `classifier.business_layer_store` | path | `state/dict/business.dpapi` | DPAPI 保護下、管理者操作 + 監査記録 |
+| `classifier.business_layer_store` | path | `state/dict/business.dpapi` | DPAPI 保護下、管理者操作 + 監査記録。**v1.0**: 書込トリガは FR-35 AI 自動発見ジョブ + 管理者承認（step-up MFA 必須）。業務担当者ヒアリングは廃止 |
 
 ### 9.7 `llm.*` / `egress.*`
 

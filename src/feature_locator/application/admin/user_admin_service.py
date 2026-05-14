@@ -1,0 +1,246 @@
+"""管理者向けユーザ管理ユースケース (T07 Phase 9a)。
+
+責務:
+- ``add_user``: SID 解決 + パスワード hash + admin の TOTP secret 生成。
+- ``list_users``: ``users`` 一覧 (sid マスク表示はプレゼンテーション層で実施)。
+- ``disable_user``: 論理削除 (status=disabled)。
+- ``reset_totp``: 管理者 TOTP 再発行 + provisioning URI。
+
+import-linter 整合:
+    本モジュールは ``application`` 層なので ``db.raw`` を直接 import せず、
+    ``feature_locator.auth.db_gateways`` 経由で操作する。
+    また ``infrastructure.credential`` (pywin32) を Port 経由で受け取り、
+    Windows 非依存テストでは ``FakeSidResolver`` を注入する。
+
+参照: doc/output/01_requirements.md v1.0 FR-23 (ユーザ管理 CLI)
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy.engine import Engine
+
+from feature_locator.auth import user_admin_gateway
+from feature_locator.auth.db_gateways import SqlAlchemyUsersGateway
+from feature_locator.db.connection import create_app_engine, get_default_db_path
+from feature_locator.domain.models.auth import User
+from feature_locator.domain.ports.password_hasher import PasswordHasher
+from feature_locator.domain.ports.sid_resolver import SidResolver
+from feature_locator.domain.services.auth_service import (
+    Argon2PasswordHasher,
+)
+from feature_locator.domain.services.totp_service import TotpService
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AddUserResult:
+    """``UserAdminService.add_user`` の戻り値。
+
+    Attributes:
+        user_id: 作成された user_id。
+        user: 取得した ``User`` ドメインモデル。
+        totp_provisioning_uri: admin の場合のみ非 None。
+        totp_secret: admin の場合のみ非 None (CLI 表示直後に破棄)。
+    """
+
+    user_id: int
+    user: User
+    totp_provisioning_uri: str | None
+    totp_secret: str | None
+
+
+@dataclass(frozen=True)
+class ResetTotpResult:
+    """``UserAdminService.reset_totp`` の戻り値。"""
+
+    user_id: int
+    totp_secret: str
+    provisioning_uri: str
+
+
+class UserAdminService:
+    """管理者ユースケース (CLI + Web 管理画面共用)。"""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        password_hasher: PasswordHasher,
+        totp_service: TotpService,
+        sid_resolver: SidResolver | None,
+    ) -> None:
+        """初期化。
+
+        Args:
+            engine: SQLAlchemy ``Engine``。
+            password_hasher: ``PasswordHasher`` Port 実装。
+            totp_service: TOTP サービス。
+            sid_resolver: SID 解決 Port (None で SID 自動解決無効)。
+        """
+        self._engine = engine
+        self._hasher = password_hasher
+        self._totp = totp_service
+        self._sid_resolver = sid_resolver
+        self._users = SqlAlchemyUsersGateway(engine)
+        self._admin_gw = user_admin_gateway
+
+    @classmethod
+    def from_db_path(
+        cls,
+        db_path: str | Path | None = None,
+        *,
+        password_hasher: PasswordHasher | None = None,
+        totp_service: TotpService | None = None,
+        sid_resolver: SidResolver | None = None,
+    ) -> UserAdminService:
+        """DB パスから ``UserAdminService`` を生成する (CLI 用ファクトリ)。"""
+        path = str(db_path) if db_path is not None else get_default_db_path()
+        engine = create_app_engine(path)
+        hasher = password_hasher or Argon2PasswordHasher()
+        totp = totp_service or TotpService()
+        return cls(
+            engine=engine,
+            password_hasher=hasher,
+            totp_service=totp,
+            sid_resolver=sid_resolver,
+        )
+
+    # ---------------------------------------------------------------
+    # ユースケース
+    # ---------------------------------------------------------------
+
+    def add_user(
+        self,
+        username: str,
+        *,
+        password: str,
+        display_name: str | None = None,
+        is_admin: bool = False,
+        sid: str | None = None,
+        lookup_sid: bool = False,
+    ) -> AddUserResult:
+        """新規ユーザを作成する。
+
+        Args:
+            username: ログイン名。
+            password: 平文パスワード (内部で Argon2id hash 化)。
+            display_name: 表示名。
+            is_admin: 管理者フラグ (True で TOTP 強制)。
+            sid: 明示的に SID を指定する場合。
+            lookup_sid: True かつ ``sid is None`` で SidResolver を呼ぶ。
+
+        Returns:
+            ``AddUserResult``。
+
+        Raises:
+            ValueError: username / password が空、または既に存在する場合。
+        """
+        if not username:
+            raise ValueError("username must not be empty")
+        if not password:
+            raise ValueError("password must not be empty")
+
+        resolved_sid: str | None = sid
+        if resolved_sid is None and lookup_sid and self._sid_resolver is not None:
+            resolved_sid = self._sid_resolver.resolve_username_to_sid(username)
+            if resolved_sid is None:
+                logger.warning(
+                    "add_user: sid lookup returned None",
+                    extra={"username": username},
+                )
+
+        password_hash = self._hasher.hash(password)
+        totp_secret: str | None = None
+        provisioning_uri: str | None = None
+        if is_admin:
+            totp_secret = self._totp.generate_secret()
+            provisioning_uri = self._totp.provisioning_uri(totp_secret, username)
+
+        user_id = self._admin_gw.insert_user(
+            self._engine,
+            username=username,
+            display_name=display_name,
+            sid=resolved_sid,
+            password_hash=password_hash,
+            totp_secret=totp_secret,
+            is_admin=is_admin,
+        )
+        user = self._users.get_user_by_id(user_id)
+        if user is None:
+            raise RuntimeError(
+                f"add_user: failed to fetch newly inserted user_id={user_id}"
+            )
+        logger.info(
+            "add_user: created",
+            extra={
+                "user_id": user_id,
+                "username": username,
+                "is_admin": is_admin,
+                "sid_present": resolved_sid is not None,
+            },
+        )
+        return AddUserResult(
+            user_id=user_id,
+            user=user,
+            totp_provisioning_uri=provisioning_uri,
+            totp_secret=totp_secret,
+        )
+
+    def list_users(self, *, include_disabled: bool = False) -> list[User]:
+        """ユーザ一覧を取得する。"""
+        return self._admin_gw.list_users(
+            self._engine, include_disabled=include_disabled
+        )
+
+    def disable_user(self, username: str) -> bool:
+        """ユーザを無効化する。
+
+        Args:
+            username: 対象ログイン名。
+
+        Returns:
+            該当ユーザが存在し disabled に更新できれば ``True``。
+        """
+        user = self._users.get_user_by_username(username)
+        if user is None:
+            logger.info("disable_user: not found", extra={"username": username})
+            return False
+        result = self._admin_gw.disable_user(self._engine, user.user_id)
+        if result:
+            logger.info(
+                "disable_user: ok",
+                extra={"username": username, "user_id": user.user_id},
+            )
+        return result
+
+    def reset_totp(self, username: str) -> ResetTotpResult:
+        """対象ユーザの TOTP secret を再生成する (管理者用)。
+
+        Args:
+            username: 対象ログイン名。
+
+        Returns:
+            ``ResetTotpResult``。
+
+        Raises:
+            LookupError: ユーザが存在しない場合。
+        """
+        user = self._users.get_user_by_username(username)
+        if user is None:
+            raise LookupError(f"user not found: {username}")
+        secret = self._totp.generate_secret()
+        uri = self._totp.provisioning_uri(secret, username)
+        self._admin_gw.update_totp_secret(self._engine, user.user_id, secret)
+        logger.info(
+            "reset_totp: rotated", extra={"user_id": user.user_id, "username": username}
+        )
+        return ResetTotpResult(
+            user_id=user.user_id,
+            totp_secret=secret,
+            provisioning_uri=uri,
+        )

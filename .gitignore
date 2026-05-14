@@ -52,6 +52,9 @@ wiki/folders/
 wiki/indexes/
 backup/
 
+# Logs (logging.md: TimedRotatingFileHandler 出力先)
+logs/
+
 # Spike / benchmark results
 spike_results/
 benchmark_results/

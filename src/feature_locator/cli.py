@@ -192,27 +192,165 @@ def db_current() -> None:
 
 
 # -----------------------------------------------------------------------------
-# 管理系
+# 管理系 (T07 Phase 9a)
 # -----------------------------------------------------------------------------
+
+
+def _ensure_basic_logging() -> None:
+    """ハンドラ未設定なら構造化 JSON ロガーを設定する。"""
+    import logging
+
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format='{"level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
+        )
+
+
+def _mask_sid(sid: str | None) -> str:
+    """SID を末尾 RID のみ伏字化して表示する。"""
+    if not sid:
+        return "(unmapped)"
+    parts = sid.split("-")
+    if len(parts) <= 3:
+        return sid
+    parts[-1] = "***"
+    return "-".join(parts)
+
+
 @app.command("user-add")
 def user_add(
-    username: str = typer.Argument(...),
-    sid: str = typer.Option(..., "--sid", help="Windows SID"),
+    username: str = typer.Argument(..., help="ログイン名"),
+    sid: str | None = typer.Option(None, "--sid", help="Windows SID"),
+    display_name: str | None = typer.Option(None, "--display-name", help="表示名"),
+    is_admin: bool = typer.Option(False, "--admin", help="管理者 (TOTP 必須)"),
+    password: str | None = typer.Option(
+        None, "--password", help="平文パスワード (省略時は対話入力)"
+    ),
+    lookup_sid: bool = typer.Option(
+        False, "--lookup-sid", help="SID 未指定時に LookupAccountName で解決"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
 ) -> None:
     """ユーザを追加する (admin only)。"""
-    raise NotImplementedError("CLI: user-add は Phase 9a (T07) で実装する")
+    import getpass
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    if not password:
+        pw1 = getpass.getpass("Password: ")
+        pw2 = getpass.getpass("Confirm Password: ")
+        if pw1 != pw2:
+            typer.echo("password mismatch", err=True)
+            raise typer.Exit(code=1)
+        if not pw1:
+            typer.echo("password must not be empty", err=True)
+            raise typer.Exit(code=1)
+        password = pw1
+
+    from feature_locator.application.admin.user_admin_service import UserAdminService
+    from feature_locator.infrastructure.credential.sid_resolver import (
+        LookupAccountSidResolver,
+    )
+
+    resolver = LookupAccountSidResolver() if lookup_sid else None
+    service = UserAdminService.from_db_path(db_path, sid_resolver=resolver)
+    try:
+        result = service.add_user(
+            username,
+            password=password,
+            display_name=display_name,
+            is_admin=is_admin,
+            sid=sid,
+            lookup_sid=lookup_sid,
+        )
+    except ValueError as exc:
+        typer.echo(f"user-add failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"created user_id={result.user_id} username={result.user.username}")
+    typer.echo(f"sid={_mask_sid(result.user.sid)} is_admin={result.user.is_admin}")
+    if result.totp_provisioning_uri:
+        typer.echo("TOTP provisioning URI (register in authenticator):")
+        typer.echo(result.totp_provisioning_uri)
+    logger.info("CLI user-add done", extra={"user_id": result.user_id})
 
 
 @app.command("user-list")
-def user_list() -> None:
+def user_list(
+    include_disabled: bool = typer.Option(
+        False, "--include-disabled", help="disabled も表示"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
     """ユーザ一覧を表示する (admin only)。"""
-    raise NotImplementedError("CLI: user-list は Phase 9a (T07) で実装する")
+    _ensure_basic_logging()
+    from feature_locator.application.admin.user_admin_service import UserAdminService
+
+    service = UserAdminService.from_db_path(db_path)
+    users = service.list_users(include_disabled=include_disabled)
+
+    header = (
+        f"{'username':<20} {'display_name':<24} {'sid':<24} "
+        f"{'admin':<5} {'status':<8} created_at"
+    )
+    typer.echo(header)
+    typer.echo("-" * len(header))
+    for u in users:
+        typer.echo(
+            f"{u.username:<20} {(u.display_name or ''):<24} "
+            f"{_mask_sid(u.sid):<24} "
+            f"{'yes' if u.is_admin else 'no':<5} "
+            f"{u.status.value:<8} {u.created_at}"
+        )
+    typer.echo(f"total: {len(users)}")
 
 
 @app.command("user-disable")
-def user_disable(username: str = typer.Argument(...)) -> None:
+def user_disable(
+    username: str = typer.Argument(..., help="無効化対象ログイン名"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="確認プロンプトをスキップ"),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
     """ユーザを無効化する (admin only)。"""
-    raise NotImplementedError("CLI: user-disable は Phase 9a (T07) で実装する")
+    _ensure_basic_logging()
+    if not yes:
+        confirm = typer.confirm(f"Disable user '{username}'?", default=False)
+        if not confirm:
+            typer.echo("aborted")
+            raise typer.Exit(code=1)
+
+    from feature_locator.application.admin.user_admin_service import UserAdminService
+
+    service = UserAdminService.from_db_path(db_path)
+    ok = service.disable_user(username)
+    if not ok:
+        typer.echo(f"user-disable: not found or already disabled: {username}", err=True)
+        raise typer.Exit(code=2)
+    typer.echo(f"disabled: {username}")
+
+
+@app.command("user-totp-reset")
+def user_totp_reset(
+    username: str = typer.Argument(..., help="TOTP を再発行する対象ログイン名"),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """対象ユーザの TOTP secret を再生成する (管理者用)。"""
+    _ensure_basic_logging()
+    from feature_locator.application.admin.user_admin_service import UserAdminService
+
+    service = UserAdminService.from_db_path(db_path)
+    try:
+        result = service.reset_totp(username)
+    except LookupError as exc:
+        typer.echo(f"user-totp-reset: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    typer.echo(f"rotated TOTP for user_id={result.user_id} username={username}")
+    typer.echo("Provisioning URI (register in authenticator):")
+    typer.echo(result.provisioning_uri)
 
 
 def main() -> None:

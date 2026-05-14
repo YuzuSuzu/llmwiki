@@ -1,0 +1,48 @@
+# Secrets and credentials
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.dpapi
+secrets/
+state/secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Build
+dist/
+build/
+*.log
+
+# Runtime state (will be created by Feature Locator at install time)
+state/index.db*
+state/cache/
+state/run_logs/
+state/audit/
+state/staging/
+raw/converted/
+wiki/features/
+wiki/folders/
+wiki/indexes/
+backup/
+
+# Editor temp
+*.swp
+*~
+*.bak

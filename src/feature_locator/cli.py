@@ -516,8 +516,214 @@ def acl_drift(
     )
 
 
+# -----------------------------------------------------------------------------
+# Hardening / Audit 系 (T16 Phase 9c)
+# -----------------------------------------------------------------------------
+
+
+@app.command("audit-verify")
+def audit_verify(
+    from_audit_id: int | None = typer.Option(
+        None, "--from", help="検証開始 audit_id (None で全件)"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """``audit_log`` の hash chain 整合性を検証する (T16 Phase 9c、NFR-S-13)。"""
+    import json
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    from feature_locator.application.audit_service import audit_services_from_db_path
+
+    services = audit_services_from_db_path(db_path)
+    result = services.audit_service.verify_integrity(from_audit_id=from_audit_id)
+    typer.echo(
+        json.dumps(
+            {
+                "ok": result.ok,
+                "checked_rows": result.checked_rows,
+                "first_broken_audit_id": result.first_broken_audit_id,
+                "error_message": result.error_message,
+            },
+            ensure_ascii=False,
+        )
+    )
+    if not result.ok:
+        logger.error("audit chain integrity violation", extra={
+            "first_broken": result.first_broken_audit_id,
+        })
+        raise typer.Exit(code=2)
+
+
+@app.command("audit-sync-anchor")
+def audit_sync_anchor(
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+    anchor_dir: Path = typer.Option(
+        Path("state/audit/anchor"), "--anchor-dir", help="LocalFileAnchor 出力先"
+    ),
+) -> None:
+    """``audit_log`` 最新行を anchor (PoC: ローカルファイル) に送信する。"""
+    import json
+
+    _ensure_basic_logging()
+
+    from feature_locator.application.audit_service import (
+        audit_services_from_db_path,
+    )
+    from feature_locator.infrastructure.audit.anchor_sync import LocalFileAnchor
+
+    services = audit_services_from_db_path(
+        db_path, anchor=LocalFileAnchor(anchor_dir=anchor_dir)
+    )
+    report = services.audit_service.sync_anchor()
+    typer.echo(
+        json.dumps(
+            {
+                "sent": report.sent,
+                "audit_id": report.audit_id,
+                "row_hash": report.row_hash,
+                "error": report.error,
+            },
+            ensure_ascii=False,
+        )
+    )
+    if not report.sent:
+        raise typer.Exit(code=2)
+
+
+@app.command("hardening-drift")
+def hardening_drift(
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """ACL drift 検知ジョブを 1 回実行する (T16 Phase 9c、FR-15)。"""
+    import json
+
+    _ensure_basic_logging()
+
+    from feature_locator.application.acl_service import acl_services_from_db_path
+    from feature_locator.application.hardening_service import DriftDetectionJob
+
+    acl_services = acl_services_from_db_path(
+        str(db_path) if db_path else None
+    )
+    job = DriftDetectionJob(acl_services=acl_services)
+    report = job.run_daily()
+    typer.echo(
+        json.dumps(
+            {
+                "checked": report.checked,
+                "drifted": report.drifted,
+                "paths": report.drifted_paths[:50],
+                "ran_at": report.ran_at.isoformat(timespec="seconds"),
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+@app.command("hardening-sid-check")
+def hardening_sid_check(
+    sids: list[str] = typer.Argument(..., help="検査対象 SID 列"),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """SID 再利用検知 (NFR-S-22 パージ SLA ≤ 30s) を実行する。
+
+    Notes:
+        PoC では ``SidReuseDetector`` 具象が未提供のため、本コマンドは
+        ``always-false`` ヒューリスティック detector で動作確認のみ行う。
+    """
+    import json
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    from feature_locator.application.acl_service import acl_services_from_db_path
+    from feature_locator.application.hardening_service import (
+        SidReuseDetectionJob,
+    )
+
+    class _AlwaysFalseDetector:
+        """PoC ヒューリスティック: 常に再利用なし扱い。"""
+
+        def is_reused(self, sid: str) -> bool:
+            return False
+
+    acl_services = acl_services_from_db_path(
+        str(db_path) if db_path else None
+    )
+    job = SidReuseDetectionJob(
+        detector=_AlwaysFalseDetector(),
+        orchestrator=acl_services.orchestrator,
+        sync_service=acl_services.sync_service,
+    )
+    report = job.run(sids)
+    typer.echo(
+        json.dumps(
+            {
+                "checked": report.checked,
+                "reused": [_mask_sid(s) for s in report.reused_sids],
+                "purged": [_mask_sid(s) for s in report.purged_sids],
+                "elapsed_sec": report.elapsed_sec,
+                "sla_met": report.sla_met,
+            },
+            ensure_ascii=False,
+        )
+    )
+    if not report.sla_met:
+        logger.error("SID purge SLA violated")
+        raise typer.Exit(code=2)
+
+
+@app.command("hardening-wfp-check")
+def hardening_wfp_check() -> None:
+    """WFP egress preflight を実行する (ADR-008、PoC は警告のみ)。"""
+    import json
+
+    _ensure_basic_logging()
+
+    from feature_locator.application.hardening_service import WfpPreflightCheck
+
+    report = WfpPreflightCheck().run()
+    typer.echo(
+        json.dumps(
+            {
+                "ok": report.ok,
+                "rule_present": report.rule_present,
+                "error": report.error,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
 def main() -> None:
-    """``python -m feature_locator.cli`` 用のエントリポイント。"""
+    """``python -m feature_locator.cli`` 用のエントリポイント。
+
+    T16 Phase 9c で ``configure_logging`` を呼び、マスキング + 日次ローテーションを
+    全 CLI コマンドに一括適用する。既存サブコマンド側の ``_ensure_basic_logging``
+    は ``handlers`` 既設時に no-op となるため副作用なし。
+    """
+    import logging
+    import os
+
+    from feature_locator.logging_setup import configure_logging
+
+    # T16: マスキング + JSON + 日次ローテーション handler を root に attach
+    try:
+        configure_logging(
+            level=os.getenv("LOG_LEVEL", "INFO"),
+            json_output=True,
+            log_dir=os.getenv("LOG_DIR", "logs"),
+        )
+    except OSError:
+        # logs/ への書込不可 (read-only FS 等) は console 出力にフォールバック
+        logging.basicConfig(level=logging.INFO)
+        logging.getLogger(__name__).warning(
+            "configure_logging fallback to basicConfig", exc_info=True
+        )
     app()
 
 

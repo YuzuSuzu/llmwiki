@@ -124,3 +124,28 @@ def auth_services_from_db_path(
     path = str(db_path) if db_path is not None else get_default_db_path()
     engine = create_app_engine(path)
     return build_auth_services(engine, **overrides)  # type: ignore[arg-type]
+
+
+def verify_user_totp_code(
+    services: AuthServices, *, user_id: int, code: str
+) -> bool:
+    """``services.totp_service`` を使ってユーザの TOTP を検証する (T12 連携)。
+
+    Args:
+        services: ``AuthServices``。
+        user_id: 対象ユーザ ID。
+        code: ユーザ提示 TOTP コード。
+
+    Returns:
+        正しければ True。secret 未登録 / 検証失敗 / 形式不正は False。
+    """
+    secret = SqlAlchemyUsersGateway(services.engine).get_totp_secret(user_id)
+    if not secret:
+        return False
+    try:
+        return services.totp_service.verify_code(
+            secret, code, now=services.clock.now()
+        )
+    except (ValueError, TypeError) as exc:
+        logger.warning("verify_user_totp_code failed", extra={"error": str(exc)})
+        return False

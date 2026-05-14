@@ -292,6 +292,48 @@ def ask(question: str = typer.Argument(...)) -> None:
 
 
 # -----------------------------------------------------------------------------
+# API サーバ (T12 Phase 6)
+# -----------------------------------------------------------------------------
+#: デフォルトバインド (NFR-S-04: localhost 限定)。
+SERVE_DEFAULT_HOST: str = "127.0.0.1"
+SERVE_DEFAULT_PORT: int = 8443
+
+
+@app.command("serve")
+def serve(
+    config: Path | None = typer.Option(
+        None, "--config", "-c", help="config.yaml への絶対パス (任意)"
+    ),
+    host: str = typer.Option(SERVE_DEFAULT_HOST, "--host", help="bind ホスト"),
+    port: int = typer.Option(SERVE_DEFAULT_PORT, "--port", help="bind ポート"),
+    db_path: Path | None = typer.Option(
+        None, "--db", help="DB ファイルパス上書き"
+    ),
+) -> None:
+    """FastAPI Query API を uvicorn で起動する (T12 Phase 6)。"""
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    import uvicorn
+
+    from feature_locator.api.app import create_app
+    from feature_locator.config import load_config
+
+    cfg = load_config(Path(config).resolve()) if config else None
+    fastapi_app = create_app(
+        db_path=str(db_path) if db_path else None,
+        config=cfg,
+    )
+    logger.info(
+        "serve starting",
+        extra={"host": host, "port": port, "config": str(config) if config else None},
+    )
+    uvicorn.run(fastapi_app, host=host, port=port, log_level="info")
+
+
+# -----------------------------------------------------------------------------
 # DB マイグレーション (Alembic)
 # -----------------------------------------------------------------------------
 @app.command("db-upgrade")

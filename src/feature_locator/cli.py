@@ -67,8 +67,32 @@ def scan(config: Path = typer.Option(..., "--config", "-c")) -> None:
 
 @app.command("convert")
 def convert(config: Path = typer.Option(..., "--config", "-c")) -> None:
-    """変更ファイルを Markdown に変換する (markitdown)。"""
-    raise NotImplementedError("CLI: convert は Phase 2 (T08) で実装する")
+    """変更ファイルを Markdown に変換する (markitdown / T08 Phase 2)。"""
+    import json
+    import logging
+
+    from feature_locator.application.converter_service import ConverterService
+
+    logger = logging.getLogger(__name__)
+    _ensure_basic_logging()
+
+    cfg_path = Path(config).resolve()
+    logger.info("convert starting", extra={"config": str(cfg_path)})
+    service = ConverterService.from_config_path(cfg_path)
+    report = service.run_once()
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": report.run_id,
+                "converted": report.converted,
+                "skipped": report.skipped,
+                "failed": report.failed,
+                "errors": len(report.errors),
+                "output_dir": report.output_dir,
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("index")

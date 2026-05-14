@@ -67,6 +67,28 @@ class LoggingConfig:
     masking_enabled: bool = True
 
 
+#: ``conversion`` セクションの既定値。
+DEFAULT_CONVERSION_MAX_FILE_MB: int = 100
+DEFAULT_CONVERSION_OUTPUT_ROOT: str = "state/raw/converted"
+
+
+@dataclass(frozen=True)
+class ConversionConfig:
+    """``conversion`` セクション (T08 Phase 2)。
+
+    Attributes:
+        use_markitdown: ``True`` なら Office/PDF を markitdown で変換。
+        max_file_mb: 変換上限サイズ (MB)。超過時は ``too_large`` でスキップ。
+        on_error: ``record_and_skip`` (既定) または ``abort``。
+        output_root: 変換済 ``.md`` の出力ルート (絶対 or 相対パス)。
+    """
+
+    use_markitdown: bool = True
+    max_file_mb: int = DEFAULT_CONVERSION_MAX_FILE_MB
+    on_error: str = "record_and_skip"
+    output_root: str = DEFAULT_CONVERSION_OUTPUT_ROOT
+
+
 @dataclass(frozen=True)
 class Config:
     """設定ファイルのトップレベル構造。"""
@@ -74,6 +96,7 @@ class Config:
     config_path: Path
     scan: ScanConfig
     logging: LoggingConfig
+    conversion: ConversionConfig = field(default_factory=ConversionConfig)
 
 
 def _coerce_target_roots(raw: list[dict[str, Any]] | None) -> tuple[TargetRoot, ...]:
@@ -147,6 +170,31 @@ def _coerce_logging(raw: dict[str, Any] | None) -> LoggingConfig:
     )
 
 
+_VALID_ON_ERROR: frozenset[str] = frozenset({"record_and_skip", "abort"})
+
+
+def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
+    """``conversion`` セクションを変換する (省略可)。"""
+    if raw is None:
+        return ConversionConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("config.conversion must be a mapping")
+
+    on_error = str(raw.get("on_error", "record_and_skip"))
+    if on_error not in _VALID_ON_ERROR:
+        raise ValueError(
+            f"config.conversion.on_error must be one of {sorted(_VALID_ON_ERROR)}, "
+            f"got {on_error!r}"
+        )
+
+    return ConversionConfig(
+        use_markitdown=bool(raw.get("use_markitdown", True)),
+        max_file_mb=int(raw.get("max_file_mb", DEFAULT_CONVERSION_MAX_FILE_MB)),
+        on_error=on_error,
+        output_root=str(raw.get("output_root", DEFAULT_CONVERSION_OUTPUT_ROOT)),
+    )
+
+
 def load_config(path: Path) -> Config:
     """YAML 設定ファイルを読み込み、検証済 ``Config`` を返す。
 
@@ -177,4 +225,5 @@ def load_config(path: Path) -> Config:
         config_path=path.resolve(),
         scan=_coerce_scan(raw.get("scan")),
         logging=_coerce_logging(raw.get("logging")),
+        conversion=_coerce_conversion(raw.get("conversion")),
     )

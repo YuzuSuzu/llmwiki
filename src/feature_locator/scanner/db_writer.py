@@ -40,6 +40,44 @@ def fetch_existing(engine: Engine, root_paths: Iterable[str]) -> list[files_repo
     return files_repo.list_active_under_roots(engine, list(root_paths))
 
 
+def fetch_pending_conversion(
+    engine: Engine, *, limit: int | None = None
+) -> list[files_repo.FileRecord]:
+    """conversion_status が pending / failed_retryable の active ファイルを返す。
+
+    T08 Phase 2: ConverterService が ``application`` 層から直接 ``db.raw``
+    を import できないため、scanner 経由のヘルパとして提供する。
+    """
+    return files_repo.get_files_pending_conversion(engine, limit=limit)
+
+
+def persist_conversion_results(
+    engine: Engine, updates: Sequence[files_repo.ConversionUpdate]
+) -> int:
+    """変換結果を ``files`` に一括反映する (T08 Phase 2)。"""
+    return files_repo.bulk_update_conversion_results(engine, updates)
+
+
+def make_conversion_update(
+    file_id: int,
+    *,
+    converted_path: str | None,
+    conversion_status: str,
+    conversion_error: str | None = None,
+) -> files_repo.ConversionUpdate:
+    """``ConversionUpdate`` のファクトリ。
+
+    ``application`` 層が ``db.raw.files_repo`` を直接 import せずに済むよう
+    薄いラッパとして提供する。
+    """
+    return files_repo.ConversionUpdate(
+        file_id=file_id,
+        converted_path=converted_path,
+        conversion_status=conversion_status,
+        conversion_error=conversion_error,
+    )
+
+
 def _to_upserts(diff: ScanDiff) -> list[files_repo.FileUpsert]:
     """``ScanDiff`` から ``files`` 上書き対象を抽出する。"""
     out: list[files_repo.FileUpsert] = []

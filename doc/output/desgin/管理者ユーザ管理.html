@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+
+<html class="light" lang="ja"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Feature Locator - ユーザ</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<style>
+        .material-symbols-outlined {
+            font-family: 'Material Symbols Outlined';
+            font-weight: normal;
+            font-style: normal;
+            font-size: 20px;
+            line-height: 1;
+            letter-spacing: normal;
+            text-transform: none;
+            display: inline-block;
+            white-space: nowrap;
+            word-wrap: normal;
+            direction: ltr;
+            font-feature-settings: 'liga';
+            -webkit-font-smoothing: antialiased;
+        }
+    </style>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "tertiary-fixed-dim": "#ffb691",
+                        "outline-variant": "#c4c5d6",
+                        "outline": "#747686",
+                        "surface-bright": "#fbf8ff",
+                        "on-tertiary-container": "#ffe0d2",
+                        "surface-dim": "#dad9e4",
+                        "surface-container-low": "#f4f2fe",
+                        "secondary-fixed": "#e1e2e4",
+                        "surface-container-highest": "#e2e1ec",
+                        "tertiary-fixed": "#ffdbcb",
+                        "surface-variant": "#e2e1ec",
+                        "surface-container-lowest": "#ffffff",
+                        "background": "#fbf8ff",
+                        "inverse-on-surface": "#f1effb",
+                        "surface": "#fbf8ff",
+                        "primary": "#1a40c2",
+                        "secondary": "#5c5f60",
+                        "tertiary": "#863700",
+                        "on-tertiary-fixed": "#341100",
+                        "on-primary-container": "#e2e5ff",
+                        "on-primary-fixed": "#001355",
+                        "tertiary-container": "#ac4900",
+                        "surface-container": "#eeedf8",
+                        "on-tertiary-fixed-variant": "#793100",
+                        "on-surface": "#1a1b23",
+                        "primary-container": "#3b5bdb",
+                        "error-container": "#ffdad6",
+                        "on-secondary-fixed-variant": "#444749",
+                        "on-secondary-fixed": "#191c1e",
+                        "text-muted": "#4B5563",
+                        "on-surface-variant": "#444654",
+                        "on-secondary": "#ffffff",
+                        "primary-fixed": "#dde1ff",
+                        "on-primary-fixed-variant": "#0736ba",
+                        "on-background": "#1a1b23",
+                        "inverse-surface": "#2f3038",
+                        "warning-amber": "#B45309",
+                        "mark-highlight": "rgba(59, 91, 219, 0.15)",
+                        "on-error": "#ffffff",
+                        "on-tertiary": "#ffffff",
+                        "inverse-primary": "#b8c3ff",
+                        "on-error-container": "#93000a",
+                        "primary-fixed-dim": "#b8c3ff",
+                        "secondary-fixed-dim": "#c5c7c8",
+                        "on-primary": "#ffffff",
+                        "on-secondary-container": "#606365",
+                        "error-red": "#DC2626",
+                        "border-subtle": "#E4E7EB",
+                        "surface-card": "#FFFFFF",
+                        "surface-container-high": "#e8e7f2",
+                        "surface-tint": "#3052d2",
+                        "secondary-container": "#dee0e2",
+                        "text-primary": "#1F2937",
+                        "error": "#ba1a1a"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "card-padding": "24px",
+                        "gutter": "24px",
+                        "unit": "8px",
+                        "max-content-width": "1280px",
+                        "header-height": "64px",
+                        "sidebar-width": "280px"
+                    },
+                    "fontFamily": {
+                        "body-default": ["Inter"],
+                        "headline-xl": ["Inter"],
+                        "headline-lg": ["Inter"],
+                        "monospace-path": ["JetBrains Mono"],
+                        "label-caps": ["Inter"],
+                        "headline-md": ["Inter"],
+                        "body-sm": ["Inter"]
+                    },
+                    "fontSize": {
+                        "body-default": ["14px", { "lineHeight": "1.6", "fontWeight": "400" }],
+                        "headline-xl": ["32px", { "lineHeight": "1.2", "fontWeight": "300" }],
+                        "headline-lg": ["24px", { "lineHeight": "1.3", "fontWeight": "600" }],
+                        "monospace-path": ["13px", { "lineHeight": "1.4", "fontWeight": "400" }],
+                        "label-caps": ["12px", { "lineHeight": "1", "letterSpacing": "0.05em", "fontWeight": "600" }],
+                        "headline-md": ["20px", { "lineHeight": "1.4", "fontWeight": "600" }],
+                        "body-sm": ["13px", { "lineHeight": "1.5", "fontWeight": "400" }]
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-surface text-on-surface font-body-default min-h-screen">
+<!-- TopAppBar -->
+<header class="fixed top-0 w-full h-[64px] z-50 bg-surface border-b border-outline-variant flex justify-between items-center px-gutter">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-primary" data-icon="lock" style="font-variation-settings: 'FILL' 1;">lock</span>
+<h1 class="font-headline-md text-headline-md font-semibold text-on-surface">Feature Locator</h1>
+</div>
+<div class="flex items-center gap-4">
+<span class="font-label-caps text-label-caps text-on-surface-variant bg-surface-container-high px-2 py-1 rounded">INTERNAL - LAN ONLY</span>
+<button aria-label="Notifications" class="text-on-surface-variant hover:bg-surface-container-low p-2 rounded-full transition-colors focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none">
+<span class="material-symbols-outlined" data-icon="notifications">notifications</span>
+</button>
+<button aria-label="User menu" class="w-8 h-8 rounded-full bg-surface-variant flex items-center justify-center focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none overflow-hidden">
+<img alt="User menu" class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDdcy40wNuZK2E9J6DZcJgUZ3ki9ew2BWBiRW6dZDOOfq0IX244PQ0lzQx98bbodfMBBt68Ftezga_dHzEgEwfS6IijxFg-s27M2Hf35_igxmoCrWGPoYvPokVtd7RWanwo80mKyvaI2qgrIf7beRH4kRs_icO-wqvOMODW885ncPGuQxNdZMTQFfKROClK74yyhRA39KGFDxwOaC0RWVBTAKwaSjQ4yBfcivqaf-Hta1f5MZpoce0SODD1hFzZx2EHrPF2U9uXqdPm"/>
+</button>
+</div>
+</header>
+<!-- SideNavBar -->
+<nav class="fixed left-0 top-[64px] w-[280px] h-[calc(100vh-64px)] z-40 bg-surface border-r border-outline-variant flex flex-col pt-4 hidden md:flex">
+<div class="px-6 mb-6">
+<h2 class="font-label-caps text-label-caps text-on-surface-variant mb-1">Feature Locator</h2>
+<p class="font-body-sm text-body-sm text-outline">Confidential Internal Search</p>
+</div>
+<ul class="flex flex-col gap-1 px-2">
+<li>
+<a class="text-on-surface-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low transition-all rounded-lg focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 outline-none font-body-default text-body-default" href="#">
+<span class="material-symbols-outlined" data-icon="search">search</span>
+                    Search
+                </a>
+</li>
+<li>
+<a class="text-on-surface-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low transition-all rounded-lg focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 outline-none font-body-default text-body-default" href="#">
+<span class="material-symbols-outlined" data-icon="analytics">analytics</span>
+                    Impact analysis
+                </a>
+</li>
+<li>
+<a class="text-on-surface-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low transition-all rounded-lg focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 outline-none font-body-default text-body-default" href="#">
+<span class="material-symbols-outlined" data-icon="folder">folder</span>
+                    Folders
+                </a>
+</li>
+<li>
+<a aria-current="page" class="border-l-[3px] border-primary bg-surface-container-high text-primary font-semibold py-3 px-4 flex items-center gap-3 transition-all rounded-r-lg focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 outline-none font-body-default text-body-default" href="#">
+<span class="material-symbols-outlined" data-icon="settings" style="font-variation-settings: 'FILL' 1;">settings</span>
+                    Admin
+                </a>
+</li>
+</ul>
+</nav>
+<!-- Main Content -->
+<main class="md:ml-[280px] pt-[64px] min-h-screen pb-16">
+<div class="max-w-[1280px] mx-auto p-gutter">
+<!-- Page Header -->
+<div class="mb-8">
+<h2 class="font-headline-xl text-headline-xl text-on-surface mb-2">ユーザ</h2>
+<p class="font-body-default text-body-default text-on-surface-variant max-w-3xl">
+                    Manage Feature Locator user accounts. NTFS ACL is the source of truth for file access; this screen only manages application-level identity and SID binding.
+                </p>
+</div>
+<!-- Toolbar -->
+<div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+<div class="flex flex-1 items-center gap-4 w-full sm:w-auto">
+<div class="relative w-full max-w-md">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+<input class="w-full pl-10 pr-4 py-2 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none font-body-default text-body-default placeholder:text-outline text-on-surface" placeholder="Search by user ID or name..." type="text"/>
+</div>
+<select class="py-2 pl-3 pr-10 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none font-body-default text-body-default text-on-surface appearance-none bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23747686%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-no-repeat bg-[position:right_0.5rem_center] bg-[length:1.2em_1.2em]">
+<option value="all">All Status</option>
+<option value="active">Active</option>
+<option value="disabled">Disabled</option>
+<option value="locked">Locked</option>
+</select>
+</div>
+<button class="bg-primary text-on-primary font-body-default text-body-default font-semibold py-2 px-4 rounded-lg hover:bg-primary-container focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none flex items-center gap-2 transition-colors">
+<span class="material-symbols-outlined" data-icon="add">add</span>
+                    ユーザ追加
+                </button>
+</div>
+<!-- Users Table Card -->
+<div class="bg-surface-card border border-outline-variant rounded-xl overflow-hidden shadow-sm">
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-surface-container-low border-b border-outline-variant">
+<th class="p-4 w-12 text-center">
+<input aria-label="Select all rows" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant">ユーザ ID</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant">表示名</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant">SID</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant">ステータス</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">TOTP</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant">最終ログイン</th>
+<th class="p-4 font-label-caps text-label-caps text-on-surface-variant text-right">アクション</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant font-body-default text-body-default text-on-surface">
+<!-- Row 1 -->
+<tr class="hover:bg-surface-container-lowest transition-colors">
+<td class="p-4 text-center">
+<input aria-label="Select user alice" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</td>
+<td class="p-4 font-semibold">alice</td>
+<td class="p-4">Alice Tanaka</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<span class="font-monospace-path text-monospace-path text-on-surface-variant">S-1-5-21-...-1104</span>
+<button aria-label="Copy SID" class="text-outline hover:text-primary focus:outline-none focus:ring-2 focus:ring-primary rounded">
+<span class="material-symbols-outlined text-[16px]" data-icon="content_copy">content_copy</span>
+</button>
+</div>
+</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-green-600"></div>
+<span>有効</span>
+</div>
+</td>
+<td class="p-4 text-center text-outline-variant">-</td>
+<td class="p-4 text-on-surface-variant">2026-05-13</td>
+<td class="p-4 text-right">
+<button aria-label="Actions menu" class="text-outline hover:text-on-surface p-1 rounded focus:outline-none focus:ring-2 focus:ring-primary">
+<span class="material-symbols-outlined" data-icon="more_horiz">more_horiz</span>
+</button>
+</td>
+</tr>
+<!-- Row 2 -->
+<tr class="hover:bg-surface-container-lowest transition-colors">
+<td class="p-4 text-center">
+<input aria-label="Select user bob" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</td>
+<td class="p-4 font-semibold">bob</td>
+<td class="p-4">Bob Sato</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<span class="font-monospace-path text-monospace-path text-on-surface-variant">S-1-5-21-...-1105</span>
+<button aria-label="Copy SID" class="text-outline hover:text-primary focus:outline-none focus:ring-2 focus:ring-primary rounded">
+<span class="material-symbols-outlined text-[16px]" data-icon="content_copy">content_copy</span>
+</button>
+</div>
+</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-green-600"></div>
+<span>有効</span>
+</div>
+</td>
+<td class="p-4 text-center text-outline-variant">-</td>
+<td class="p-4 text-on-surface-variant">2026-05-12</td>
+<td class="p-4 text-right">
+<button aria-label="Actions menu" class="text-outline hover:text-on-surface p-1 rounded focus:outline-none focus:ring-2 focus:ring-primary">
+<span class="material-symbols-outlined" data-icon="more_horiz">more_horiz</span>
+</button>
+</td>
+</tr>
+<!-- Row 3 -->
+<tr class="hover:bg-surface-container-lowest transition-colors bg-surface-container-low/30">
+<td class="p-4 text-center">
+<input aria-label="Select user admin-eve" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</td>
+<td class="p-4 font-semibold text-primary">admin-eve</td>
+<td class="p-4">Eve Yamada</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<span class="font-monospace-path text-monospace-path text-on-surface-variant">S-1-5-21-...-1100</span>
+<button aria-label="Copy SID" class="text-outline hover:text-primary focus:outline-none focus:ring-2 focus:ring-primary rounded">
+<span class="material-symbols-outlined text-[16px]" data-icon="content_copy">content_copy</span>
+</button>
+</div>
+</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-green-600"></div>
+<span>有効</span>
+</div>
+</td>
+<td class="p-4 text-center text-primary">
+<span class="material-symbols-outlined text-[18px]" data-icon="lock" style="font-variation-settings: 'FILL' 1;">lock</span>
+</td>
+<td class="p-4 text-on-surface-variant">2026-05-14</td>
+<td class="p-4 text-right">
+<button aria-label="Actions menu" class="text-outline hover:text-on-surface p-1 rounded focus:outline-none focus:ring-2 focus:ring-primary">
+<span class="material-symbols-outlined" data-icon="more_horiz">more_horiz</span>
+</button>
+</td>
+</tr>
+<!-- Row 4 -->
+<tr class="hover:bg-surface-container-lowest transition-colors">
+<td class="p-4 text-center">
+<input aria-label="Select user carol" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</td>
+<td class="p-4 font-semibold">carol</td>
+<td class="p-4">Carol Kim</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<span class="font-monospace-path text-monospace-path text-on-surface-variant">S-1-5-21-...-1107</span>
+<button aria-label="Copy SID" class="text-outline hover:text-primary focus:outline-none focus:ring-2 focus:ring-primary rounded">
+<span class="material-symbols-outlined text-[16px]" data-icon="content_copy">content_copy</span>
+</button>
+</div>
+</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-warning-amber"></div>
+<span class="text-warning-amber font-medium">ロック</span>
+</div>
+</td>
+<td class="p-4 text-center text-outline-variant">-</td>
+<td class="p-4 text-on-surface-variant">2026-05-10</td>
+<td class="p-4 text-right">
+<button aria-label="Actions menu" class="text-outline hover:text-on-surface p-1 rounded focus:outline-none focus:ring-2 focus:ring-primary">
+<span class="material-symbols-outlined" data-icon="more_horiz">more_horiz</span>
+</button>
+</td>
+</tr>
+<!-- Row 5 -->
+<tr class="hover:bg-surface-container-lowest transition-colors opacity-75">
+<td class="p-4 text-center">
+<input aria-label="Select user dave" class="w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary" type="checkbox"/>
+</td>
+<td class="p-4 font-semibold text-outline">dave</td>
+<td class="p-4 text-outline">Dave Suzuki</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<span class="font-monospace-path text-monospace-path text-outline-variant">S-1-5-21-...-1108</span>
+<button aria-label="Copy SID" class="text-outline-variant hover:text-primary focus:outline-none focus:ring-2 focus:ring-primary rounded">
+<span class="material-symbols-outlined text-[16px]" data-icon="content_copy">content_copy</span>
+</button>
+</div>
+</td>
+<td class="p-4">
+<div class="flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-outline"></div>
+<span class="text-outline">無効</span>
+</div>
+</td>
+<td class="p-4 text-center text-outline-variant">-</td>
+<td class="p-4 text-outline-variant">2025-12-02</td>
+<td class="p-4 text-right">
+<button aria-label="Actions menu" class="text-outline hover:text-on-surface p-1 rounded focus:outline-none focus:ring-2 focus:ring-primary">
+<span class="material-symbols-outlined" data-icon="more_horiz">more_horiz</span>
+</button>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="bg-surface-container-low border-t border-outline-variant p-4 flex justify-between items-center">
+<span class="font-body-sm text-body-sm text-on-surface-variant">Showing 1 to 5 of 42 entries</span>
+<div class="flex gap-2">
+<button class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface-variant disabled:opacity-50 font-body-sm" disabled="">Prev</button>
+<button class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface-variant hover:bg-surface-container-lowest focus:ring-2 focus:ring-primary font-body-sm">Next</button>
+</div>
+</div>
+</div>
+</div>
+</main>
+<!-- Footer -->
+<footer class="fixed bottom-0 right-0 w-full md:w-[calc(100%-280px)] h-[40px] z-30 bg-surface-container-lowest border-t border-outline-variant flex items-center justify-between px-gutter py-2">
+<div class="flex gap-6 font-monospace-path text-monospace-path">
+<span class="text-outline">v1.2.4 | System Status: Healthy</span>
+</div>
+<div class="flex gap-4 font-monospace-path text-monospace-path">
+<a class="text-outline hover:text-primary transition-colors focus:underline outline-none" href="#">Compliance Scope</a>
+<a class="text-outline hover:text-primary transition-colors focus:underline outline-none" href="#">Help Desk</a>
+</div>
+</footer>
+<!-- Step-up MFA Modal Overlay (Wireframe representation) -->
+<div aria-describedby="modal-desc" aria-labelledby="modal-title" aria-modal="true" class="fixed inset-0 z-[100] bg-on-surface/50 backdrop-blur-sm flex items-center justify-center p-4" role="dialog">
+<div class="bg-surface-card w-full max-w-md rounded-xl shadow-lg border border-outline-variant overflow-hidden flex flex-col" tabindex="-1">
+<div class="p-6 border-b border-outline-variant flex gap-4 items-start bg-error-container/20">
+<div class="w-10 h-10 rounded-full bg-error-container flex items-center justify-center shrink-0">
+<span class="material-symbols-outlined text-error" data-icon="gpp_maybe" style="font-variation-settings: 'FILL' 1;">gpp_maybe</span>
+</div>
+<div>
+<h3 class="font-headline-lg text-headline-lg text-on-surface mb-2" id="modal-title">再認証が必要です</h3>
+<p class="font-body-default text-body-default text-on-surface-variant" id="modal-desc">
+                        Confirm this sensitive action by entering your current TOTP code.
+                    </p>
+</div>
+</div>
+<div class="p-6">
+<label class="block font-label-caps text-label-caps text-on-surface-variant mb-2" for="totp-input">6-DIGIT TOTP CODE</label>
+<div class="relative">
+<input autofocus="" class="w-full text-center font-monospace-path text-headline-xl tracking-[0.5em] py-3 bg-surface-container-low border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none text-on-surface" id="totp-input" inputmode="numeric" maxlength="6" pattern="[0-9]*" placeholder="000000" type="text"/>
+</div>
+<div class="mt-6 flex items-start gap-2 text-warning-amber bg-warning-amber/10 p-3 rounded-lg">
+<span class="material-symbols-outlined text-[18px] shrink-0 mt-0.5" data-icon="info">info</span>
+<p class="font-body-sm text-body-sm">
+                        この操作は監査ログ（hash chain、追記専用）に記録されます。
+                    </p>
+</div>
+</div>
+<div class="p-4 border-t border-outline-variant bg-surface-container-lowest flex justify-end gap-3">
+<button class="px-4 py-2 font-body-default text-body-default font-semibold text-on-surface border border-outline-variant rounded-lg hover:bg-surface-container-low focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none transition-colors">
+                    キャンセル
+                </button>
+<button class="px-4 py-2 font-body-default text-body-default font-semibold text-on-primary bg-primary rounded-lg hover:bg-primary-container focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none transition-colors shadow-sm">
+                    確認
+                </button>
+</div>
+</div>
+</div>
+<!-- Live region for accessibility announcements -->
+<div aria-live="polite" class="sr-only"></div>
+</body></html>

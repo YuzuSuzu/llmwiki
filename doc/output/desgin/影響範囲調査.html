@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Feature Locator - Impact analysis</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "tertiary-fixed-dim": "#ffb691",
+                        "outline-variant": "#c4c5d6",
+                        "outline": "#747686",
+                        "surface-bright": "#fbf8ff",
+                        "on-tertiary-container": "#ffe0d2",
+                        "surface-dim": "#dad9e4",
+                        "surface-container-low": "#f4f2fe",
+                        "secondary-fixed": "#e1e2e4",
+                        "surface-container-highest": "#e2e1ec",
+                        "tertiary-fixed": "#ffdbcb",
+                        "surface-variant": "#e2e1ec",
+                        "surface-container-lowest": "#ffffff",
+                        "background": "#fbf8ff",
+                        "inverse-on-surface": "#f1effb",
+                        "surface": "#fbf8ff",
+                        "primary": "#1a40c2",
+                        "secondary": "#5c5f60",
+                        "tertiary": "#863700",
+                        "on-tertiary-fixed": "#341100",
+                        "on-primary-container": "#e2e5ff",
+                        "on-primary-fixed": "#001355",
+                        "tertiary-container": "#ac4900",
+                        "surface-container": "#eeedf8",
+                        "on-tertiary-fixed-variant": "#793100",
+                        "on-surface": "#1a1b23",
+                        "primary-container": "#3b5bdb",
+                        "error-container": "#ffdad6",
+                        "on-secondary-fixed-variant": "#444749",
+                        "on-secondary-fixed": "#191c1e",
+                        "text-muted": "#4B5563",
+                        "on-surface-variant": "#444654",
+                        "on-secondary": "#ffffff",
+                        "primary-fixed": "#dde1ff",
+                        "on-primary-fixed-variant": "#0736ba",
+                        "on-background": "#1a1b23",
+                        "inverse-surface": "#2f3038",
+                        "warning-amber": "#B45309",
+                        "mark-highlight": "rgba(59, 91, 219, 0.15)",
+                        "on-error": "#ffffff",
+                        "on-tertiary": "#ffffff",
+                        "inverse-primary": "#b8c3ff",
+                        "on-error-container": "#93000a",
+                        "primary-fixed-dim": "#b8c3ff",
+                        "secondary-fixed-dim": "#c5c7c8",
+                        "on-primary": "#ffffff",
+                        "on-secondary-container": "#606365",
+                        "error-red": "#DC2626",
+                        "border-subtle": "#E4E7EB",
+                        "surface-card": "#FFFFFF",
+                        "surface-container-high": "#e8e7f2",
+                        "surface-tint": "#3052d2",
+                        "secondary-container": "#dee0e2",
+                        "text-primary": "#1F2937",
+                        "error": "#ba1a1a"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "card-padding": "24px",
+                        "gutter": "24px",
+                        "unit": "8px",
+                        "max-content-width": "1280px",
+                        "header-height": "64px",
+                        "sidebar-width": "280px"
+                    },
+                    "fontFamily": {
+                        "body-default": ["Inter"],
+                        "headline-xl": ["Inter"],
+                        "headline-lg": ["Inter"],
+                        "monospace-path": ["jetbrainsMono"],
+                        "label-caps": ["Inter"],
+                        "headline-md": ["Inter"],
+                        "body-sm": ["Inter"]
+                    },
+                    "fontSize": {
+                        "body-default": ["14px", { "lineHeight": "1.6", "fontWeight": "400" }],
+                        "headline-xl": ["32px", { "lineHeight": "1.2", "fontWeight": "300" }],
+                        "headline-lg": ["24px", { "lineHeight": "1.3", "fontWeight": "600" }],
+                        "monospace-path": ["13px", { "lineHeight": "1.4", "fontWeight": "400" }],
+                        "label-caps": ["12px", { "lineHeight": "1", "letterSpacing": "0.05em", "fontWeight": "600" }],
+                        "headline-md": ["20px", { "lineHeight": "1.4", "fontWeight": "600" }],
+                        "body-sm": ["13px", { "lineHeight": "1.5", "fontWeight": "400" }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        body { font-family: 'Inter', sans-serif; }
+        .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
+        .focus-ring { @apply focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 focus:ring-offset-surface-container-lowest; }
+    </style>
+</head>
+<body class="bg-surface text-on-surface h-screen overflow-hidden flex font-body-default text-body-default">
+<!-- TopAppBar -->
+<header class="bg-surface dark:bg-inverse-surface text-primary dark:text-inverse-primary fixed top-0 w-full h-[64px] z-50 border-b border-outline-variant dark:border-outline flex justify-between items-center px-gutter w-full">
+<div class="flex items-center gap-2 text-primary font-bold">
+<span class="material-symbols-outlined" data-icon="lock" data-weight="fill" style="font-variation-settings: 'FILL' 1;">lock</span>
+<span class="font-headline-md text-headline-md font-semibold text-on-surface dark:text-inverse-on-surface tracking-tight">Feature Locator</span>
+</div>
+<div class="flex items-center gap-4">
+<button aria-label="notifications" class="p-2 rounded-full hover:bg-surface-container-low dark:hover:bg-surface-container-highest transition-colors focus-ring">
+<span class="material-symbols-outlined text-on-surface-variant dark:text-outline-variant" data-icon="notifications">notifications</span>
+</button>
+<div aria-label="User menu" class="h-8 w-8 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold">
+                U
+            </div>
+</div>
+</header>
+<!-- SideNavBar -->
+<nav class="bg-surface dark:bg-inverse-surface text-primary dark:text-inverse-primary fixed left-0 top-[64px] w-[280px] h-[calc(100vh-64px)] z-40 border-r border-outline-variant dark:border-outline flex flex-col pt-4">
+<div class="px-4 mb-6 hidden">
+<div class="font-headline-lg text-headline-lg font-bold text-primary dark:text-inverse-primary">Feature Locator</div>
+<div class="font-label-caps text-label-caps font-body-sm text-body-sm text-on-surface-variant">Confidential Internal Search</div>
+</div>
+<a class="text-on-surface-variant dark:text-outline-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low dark:hover:bg-surface-variant transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" href="#">
+<span class="material-symbols-outlined">search</span>
+<span class="font-label-caps text-label-caps font-body-sm text-body-sm">Search</span>
+</a>
+<a class="border-l-[3px] border-primary bg-surface-container-high dark:bg-surface-container text-primary font-semibold py-3 px-4 flex items-center gap-3 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" href="#">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">analytics</span>
+<span class="font-label-caps text-label-caps font-body-sm text-body-sm">Impact analysis</span>
+</a>
+<a class="text-on-surface-variant dark:text-outline-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low dark:hover:bg-surface-variant transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" href="#">
+<span class="material-symbols-outlined">folder</span>
+<span class="font-label-caps text-label-caps font-body-sm text-body-sm">Folders</span>
+</a>
+<a class="text-on-surface-variant dark:text-outline-variant py-3 px-4 flex items-center gap-3 hover:bg-surface-container-low dark:hover:bg-surface-variant transition-all focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" href="#">
+<span class="material-symbols-outlined">settings</span>
+<span class="font-label-caps text-label-caps font-body-sm text-body-sm">Admin</span>
+</a>
+</nav>
+<!-- Main Content Canvas -->
+<main class="ml-[280px] mt-[64px] w-[calc(100%-280px)] h-[calc(100vh-64px-40px)] overflow-y-auto bg-background p-gutter">
+<div class="max-w-[1280px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-gutter">
+<!-- Left Column: Impact Analysis Content -->
+<div class="lg:col-span-8 flex flex-col gap-6">
+<!-- Input Header Area -->
+<div class="bg-surface-card border border-border-subtle p-card-padding rounded flex flex-col gap-4">
+<div>
+<label class="block font-label-caps text-label-caps text-on-surface-variant mb-2" for="feature-input">分析対象機能 (Feature to analyze)</label>
+<div class="relative">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+<input class="w-full pl-10 pr-4 py-2 border border-outline-variant rounded bg-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-colors font-body-default text-body-default" id="feature-input" type="text" value="A kinou"/>
+</div>
+</div>
+<div class="text-text-muted font-body-sm text-body-sm flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px]">info</span>
+                        Analyzing impact for feature: <span class="font-semibold text-on-surface">A kinou (team-A)</span>
+</div>
+</div>
+<!-- KPI Tiles -->
+<div class="grid grid-cols-3 gap-4">
+<div class="h-[120px] bg-surface-card border border-border-subtle rounded flex flex-col justify-center items-center p-4">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-2">共起機能 (Co-occurring features)</span>
+<span class="font-headline-xl text-headline-xl text-primary">7</span>
+</div>
+<div class="h-[120px] bg-surface-card border border-border-subtle rounded flex flex-col justify-center items-center p-4">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-2">関連ファイル (Related files)</span>
+<span class="font-headline-xl text-headline-xl text-primary">23</span>
+</div>
+<div class="h-[120px] bg-surface-card border border-border-subtle rounded flex flex-col justify-center items-center p-4">
+<span class="font-label-caps text-label-caps text-on-surface-variant mb-2">最終参照 (Last referenced)</span>
+<span class="font-headline-md text-headline-md text-on-surface">2026-04-22</span>
+</div>
+</div>
+<!-- Accordion List -->
+<div class="flex flex-col gap-2">
+<!-- Section 1: Co-occurring -->
+<div class="bg-surface-card border border-border-subtle rounded overflow-hidden">
+<button class="w-full flex items-center justify-between p-4 bg-surface-container-lowest hover:bg-surface-container-low transition-colors text-left focus-ring border-b border-border-subtle">
+<span class="font-headline-md text-headline-md text-on-surface">1. 共起機能 (Co-occurring features)</span>
+<span class="material-symbols-outlined">expand_less</span>
+</button>
+<div class="p-0 border-t-0">
+<table class="w-full text-left border-collapse">
+<thead class="bg-surface-container border-b border-border-subtle font-label-caps text-label-caps text-on-surface-variant">
+<tr>
+<th class="py-3 px-4 font-normal">Feature Name</th>
+<th class="py-3 px-4 font-normal w-24">Score</th>
+<th class="py-3 px-4 font-normal">Reasons</th>
+<th class="py-3 px-4 font-normal w-20 text-right">Action</th>
+</tr>
+</thead>
+<tbody class="font-body-sm text-body-sm">
+<tr class="border-b border-border-subtle hover:bg-surface-bright transition-colors">
+<td class="py-3 px-4 font-semibold text-primary">B touroku kinou</td>
+<td class="py-3 px-4">0.78</td>
+<td class="py-3 px-4 flex gap-2"><span class="bg-surface-variant text-on-surface-variant px-2 py-0.5 rounded text-xs">API call</span></td>
+<td class="py-3 px-4 text-right"><button class="text-primary hover:underline focus-ring px-2">Open</button></td>
+</tr>
+<tr class="border-b border-border-subtle hover:bg-surface-bright transition-colors">
+<td class="py-3 px-4 font-semibold text-primary">Kengen kanri shiyou</td>
+<td class="py-3 px-4">0.71</td>
+<td class="py-3 px-4 flex gap-2"><span class="bg-surface-variant text-on-surface-variant px-2 py-0.5 rounded text-xs">DB Table</span></td>
+<td class="py-3 px-4 text-right"><button class="text-primary hover:underline focus-ring px-2">Open</button></td>
+</tr>
+<tr class="hover:bg-surface-bright transition-colors">
+<td class="py-3 px-4 text-text-muted flex items-center gap-2">C gamen <span class="bg-warning-amber text-white text-[10px] px-1.5 py-0.5 rounded">Archived</span></td>
+<td class="py-3 px-4 text-text-muted">0.42</td>
+<td class="py-3 px-4 flex gap-2"><span class="bg-surface-variant text-on-surface-variant px-2 py-0.5 rounded text-xs opacity-70">UI Link</span></td>
+<td class="py-3 px-4 text-right"><button class="text-text-muted hover:text-on-surface focus-ring px-2" disabled="">Open</button></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<!-- Section 2: Requirements -->
+<div class="bg-surface-card border border-border-subtle rounded overflow-hidden">
+<button class="w-full flex items-center justify-between p-4 bg-surface-container-lowest hover:bg-surface-container-low transition-colors text-left focus-ring border-b border-border-subtle">
+<span class="font-headline-md text-headline-md text-on-surface">2. 関連ファイル - 要件定義 (Requirements)</span>
+<span class="material-symbols-outlined">expand_less</span>
+</button>
+<div class="p-4 border-t-0 flex flex-col gap-2">
+<div class="flex items-center justify-between bg-surface p-2 rounded border border-border-subtle">
+<span class="font-monospace-path text-monospace-path text-text-muted truncate">docs/req/A_kinou_spec_v1.md</span>
+<button aria-label="Copy file path" class="p-1 text-outline hover:text-primary focus-ring rounded"><span class="material-symbols-outlined text-[18px]">content_copy</span></button>
+</div>
+</div>
+</div>
+<!-- Section 4: Implementation (Example) -->
+<div class="bg-surface-card border border-border-subtle rounded overflow-hidden">
+<button class="w-full flex items-center justify-between p-4 bg-surface-container-lowest hover:bg-surface-container-low transition-colors text-left focus-ring border-b border-border-subtle">
+<span class="font-headline-md text-headline-md text-on-surface">4. 関連ファイル - 実装 (Implementation)</span>
+<span class="material-symbols-outlined">expand_less</span>
+</button>
+<div class="p-4 border-t-0 flex flex-col gap-2">
+<div class="flex items-center justify-between bg-surface p-2 rounded border border-border-subtle">
+<span class="font-monospace-path text-monospace-path text-text-muted truncate">src/main/java/com/corp/featureA/Controller.java</span>
+<button aria-label="Copy file path" class="p-1 text-outline hover:text-primary focus-ring rounded"><span class="material-symbols-outlined text-[18px]">content_copy</span></button>
+</div>
+<div class="flex items-center justify-between bg-surface p-2 rounded border border-border-subtle">
+<span class="font-monospace-path text-monospace-path text-text-muted truncate">src/main/resources/sql/featureA_queries.xml</span>
+<button aria-label="Copy file path" class="p-1 text-outline hover:text-primary focus-ring rounded"><span class="material-symbols-outlined text-[18px]">content_copy</span></button>
+</div>
+</div>
+</div>
+<!-- Section 7: Archived (Collapsed) -->
+<div class="bg-surface-card border border-border-subtle rounded overflow-hidden opacity-80">
+<button class="w-full flex items-center justify-between p-4 bg-surface-container-highest hover:bg-surface-variant transition-colors text-left focus-ring">
+<div class="flex items-center gap-2 text-warning-amber">
+<span class="material-symbols-outlined">warning</span>
+<span class="font-headline-md text-headline-md">7. archived (Deprecated files)</span>
+</div>
+<span class="material-symbols-outlined text-outline">expand_more</span>
+</button>
+</div>
+</div>
+</div>
+<!-- Right Rail: Metadata -->
+<div class="lg:col-span-4">
+<div class="bg-surface-card border border-border-subtle rounded p-card-padding flex flex-col gap-6 sticky top-6">
+<h2 class="font-headline-lg text-headline-lg text-on-surface border-b border-border-subtle pb-2">機能メタデータ</h2>
+<div class="flex flex-col gap-4 font-body-sm text-body-sm">
+<div class="flex justify-between items-center">
+<span class="text-on-surface-variant font-label-caps text-label-caps">Feature ID</span>
+<span class="font-monospace-path text-monospace-path bg-surface-variant px-2 py-1 rounded">feat-00042</span>
+</div>
+<div>
+<span class="block text-on-surface-variant font-label-caps text-label-caps mb-2">プロジェクト</span>
+<div class="flex gap-2">
+<span class="bg-primary-container text-on-primary-container px-2 py-1 rounded text-xs font-semibold">team-A</span>
+<span class="bg-surface-variant text-on-surface-variant px-2 py-1 rounded text-xs">team-B</span>
+</div>
+</div>
+<div class="flex justify-between items-center border-t border-border-subtle pt-4">
+<span class="text-on-surface-variant">初回確認</span>
+<span class="text-on-surface">2024-09-12</span>
+</div>
+<div class="flex justify-between items-center">
+<span class="text-on-surface-variant">最終更新</span>
+<span class="text-on-surface">2026-04-22</span>
+</div>
+<div class="border-t border-border-subtle pt-4">
+<span class="block text-on-surface-variant font-label-caps text-label-caps mb-3">カテゴリ別ファイル数</span>
+<div class="flex flex-col gap-2">
+<div class="flex items-center gap-2"><div class="w-16 text-xs text-text-muted">req</div><div class="h-2 bg-primary rounded-full" style="width: 20%;"></div><span class="text-xs">4</span></div>
+<div class="flex items-center gap-2"><div class="w-16 text-xs text-text-muted">design</div><div class="h-2 bg-primary rounded-full" style="width: 35%;"></div><span class="text-xs">7</span></div>
+<div class="flex items-center gap-2"><div class="w-16 text-xs text-text-muted">impl</div><div class="h-2 bg-primary rounded-full" style="width: 40%;"></div><span class="text-xs">8</span></div>
+<div class="flex items-center gap-2"><div class="w-16 text-xs text-text-muted">test</div><div class="h-2 bg-primary rounded-full" style="width: 15%;"></div><span class="text-xs">3</span></div>
+<div class="flex items-center gap-2"><div class="w-16 text-xs text-text-muted">other</div><div class="h-2 bg-primary rounded-full" style="width: 5%;"></div><span class="text-xs">1</span></div>
+</div>
+</div>
+<div class="border-t border-border-subtle pt-4">
+<div class="flex justify-between items-center mb-2">
+<span class="text-on-surface-variant font-label-caps text-label-caps">信頼度 (Confidence)</span>
+<span class="font-bold text-primary">0.86</span>
+</div>
+<div class="h-2 w-full bg-surface-variant rounded-full overflow-hidden">
+<div class="h-full bg-primary" style="width: 86%;"></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</main>
+<!-- Footer -->
+<footer class="bg-surface-container-lowest dark:bg-inverse-surface text-outline dark:text-outline-variant font-monospace-path text-monospace-path fixed bottom-0 right-0 w-[calc(100%-280px)] h-[40px] z-30 border-t border-outline-variant dark:border-outline flex items-center justify-between px-gutter py-2">
+<span>v1.2.4 | System Status: Healthy</span>
+<div class="flex gap-4">
+<a class="text-outline dark:text-outline-variant hover:text-primary transition-colors focus:underline focus-ring" href="#">Compliance Scope</a>
+<a class="text-outline dark:text-outline-variant hover:text-primary transition-colors focus:underline focus-ring" href="#">Help Desk</a>
+</div>
+</footer>
+</body></html>

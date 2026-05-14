@@ -1,0 +1,160 @@
+# Feature Locator 設定ファイル (PoC 既定)
+# 出典: 01_requirements.md v0.9 付録 A
+# ※ 本番ではこのファイルを git 管理し、環境固有値は環境変数で上書き
+# ※ シークレット (API キー等) は .env or DPAPI 保護下、本ファイルに直書き禁止
+
+scan:
+  target_roots:
+    - path: "C:\\work\\local"
+      label: "local-dev"
+      backend: "local_fs"
+    - path: "\\\\10.100.100.100\\work"
+      label: "team-A-fileserver"
+      backend: "unc"
+    - path: "\\\\10.100.100.101\\work2"
+      label: "team-B-fileserver"
+      backend: "unc"
+    - path: "\\\\10.100.100.102\\project_archive"
+      label: "archive-2025"
+      backend: "unc"
+
+  network:
+    auth_mode: "domain_integrated"
+    timeout_seconds: 30
+    retry_count: 3
+    on_unreachable: "skip_and_log"
+    circuit_breaker_threshold: 10
+
+  include_extensions:
+    - ".xlsx"
+    - ".xls"
+    - ".docx"
+    - ".pptx"
+    - ".pdf"
+    - ".md"
+    - ".txt"
+    - ".csv"
+
+  exclude_dirs:
+    - ".git"
+    - "node_modules"
+    - "__pycache__"
+    - ".venv"
+    - "venv"
+
+  old_archive_keywords:
+    - "old"
+    - "archive"
+    - "backup"
+    - "bk"
+    - "deprecated"
+    - "廃止"
+    - "旧"
+    - "過去"
+    - "退避"
+
+# 認証 (FR-14, NFR-S-05)
+auth:
+  mode: "self_hosted"
+  password_hash: "argon2id"
+  session_ttl_minutes: 60
+  totp_required_for_admin: true
+  lockout_threshold: 5
+  step_up_ttl_seconds: 300  # NFR-S-26
+  step_up_required_actions:
+    - "admin_user_add"
+    - "admin_user_disable"
+    - "admin_totp_reset"
+    - "dict_business_edit"
+    - "admin_audit_view"  # FR-34 (v0.8) 監査閲覧も特権
+  step_up_max_attempts: 3
+
+# ACL (NFR-S-06, FR-15)
+acl:
+  source: "ntfs"
+  granularity: ["file", "feature"]
+  sync_strategy: "hybrid"   # push on scan + pull verify
+  l1_cache_ttl_seconds: 300
+  l2_cache_ttl_seconds: 900
+  fail_mode: "closed"        # NFR-S-12 Fail Closed
+  dpapi_scope: "machine"     # NFR-S-23
+  pull_verify_mode: "async"  # NFR-P-11
+  sid_reuse_purge_sla_seconds: 30  # NFR-S-22
+
+# Egress 制御 (NFR-S-02、WFP で OS 強制 + アプリ層 EgressPolicy で二重防御)
+egress:
+  enforcement: "wfp_strict"
+  allowed_fqdns:
+    - "your-tenant.openai.azure.com"   # 環境変数 AZURE_OPENAI_ENDPOINT で上書き
+  allowed_ip_ranges:
+    - "20.0.0.0/8"
+  certificate_pinning: true
+
+# 検索 (NFR-Q-01..09)
+search:
+  default_limit: 20
+  max_limit: 100
+  min_score_threshold: 0.3
+  ranking_weights:
+    tfidf: 0.5
+    recency: 0.2
+    folder_kind: 0.15
+    project_relevance: 0.15
+  ranking_auto_normalize: true
+  facets:
+    - "project_label"
+    - "period"
+    - "file_type"
+    - "feature_category"
+
+# 代表ファイル選定 (FR-27, AC-10.2)
+representative_file:
+  edit_distance_threshold: 3
+  weight_recency: 0.6
+  weight_naming: 0.4
+  naming_rank:
+    - "_最新"
+    - "_latest"
+    - "_v3"
+    - "_v2"
+    - "_v1"
+    - "_old"
+
+# 分類器 (FR-32, FR-33)
+classifier:
+  enabled: true
+  dictionary_version: 1
+  rebuild_on_version_change: true
+  general_layer_path: "config/dict/general.yaml"
+  business_layer_store: "state/dict/business.dpapi"
+
+# LLM (FR-11, NFR-S-11)
+llm:
+  mode: "external"           # external (既定) | embedded | none
+  adapter: "azure_openai"
+  endpoint_env: "AZURE_OPENAI_ENDPOINT"
+  deployment: "gpt-4o"
+  api_key_env: "AZURE_OPENAI_API_KEY"
+
+# 監査 (NFR-S-13, ADR-013)
+audit:
+  enabled: true
+  hash_chain: true
+  log_path_protected: "state/audit/audit_log.db"
+  retention_days: 365
+  external_anchor_sync_interval_seconds: 3600   # 1 時間
+  external_anchor_endpoint: "internal-lan-only"  # 内部 LAN 限定
+
+# ログ (NFR-M-01)
+logging:
+  level: "INFO"
+  format: "json"
+  output_dir: "state/run_logs"
+  retention_days: 3  # 環境変数 LOG_RETENTION_DAYS で上書き可
+  masking_enabled: true   # NFR-S-14
+
+# 非同期キュー (NFR-O-06)
+audit_queue:
+  drain_interval_ms: 100
+  max_depth: 1000
+  overflow_strategy: "fail_closed_503"

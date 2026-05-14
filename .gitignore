@@ -28,14 +28,24 @@ desktop.ini
 # Build
 dist/
 build/
+*.egg-info/
 *.log
 
+# Caches / coverage
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+.coverage.*
+
 # Runtime state (will be created by Feature Locator at install time)
+state/
 state/index.db*
 state/cache/
 state/run_logs/
 state/audit/
 state/staging/
+raw/
 raw/converted/
 wiki/features/
 wiki/folders/

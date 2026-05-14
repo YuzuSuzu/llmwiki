@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "tools/**"
+      - "pyproject.toml"
+      - ".importlinter"
+      - "mypy.ini"
+      - "pytest.ini"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "tools/**"
+      - "pyproject.toml"
+      - ".importlinter"
+      - "mypy.ini"
+      - "pytest.ini"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+# Windows 固定具象（NTFS / DPAPI / WFP）を扱うため windows-latest を採用
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  lint-imports:
+    name: import-linter (NFR-M-10)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,windows]"
+      - name: lint-imports
+        run: python -m importlinter lint
+
+  ruff:
+    name: ruff (lint + format check)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,windows]"
+      - name: ruff check
+        run: python -m ruff check src tests tools
+      - name: ruff format --check
+        run: python -m ruff format --check src tests tools
+
+  mypy:
+    name: mypy (strict)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,windows]"
+      - name: mypy
+        run: python -m mypy
+
+  pytest:
+    name: pytest + coverage
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,windows]"
+      - name: pytest
+        run: python -m pytest --cov=feature_locator --cov-report=xml --cov-report=term
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: ignore

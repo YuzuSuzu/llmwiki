@@ -1,0 +1,38 @@
+[importlinter]
+root_package = feature_locator
+
+[importlinter:contract:layered]
+name = レイヤ違反禁止
+type = layers
+layers =
+    feature_locator.api
+    feature_locator.application
+    feature_locator.domain
+    feature_locator.infrastructure
+    feature_locator.db
+
+[importlinter:contract:no_raw_db_from_handlers]
+name = api.handlers → db.raw 直接 import 禁止
+type = forbidden
+source_modules =
+    feature_locator.api.handlers
+forbidden_modules =
+    feature_locator.db.raw
+    sqlite3
+
+[importlinter:contract:no_raw_db_from_application]
+name = application → db.raw 直接 import 禁止
+type = forbidden
+source_modules =
+    feature_locator.application
+forbidden_modules =
+    feature_locator.db.raw
+
+[importlinter:contract:domain_purity]
+name = domain は infrastructure / db に依存禁止（DIP）
+type = forbidden
+source_modules =
+    feature_locator.domain
+forbidden_modules =
+    feature_locator.infrastructure
+    feature_locator.db

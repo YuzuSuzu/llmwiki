@@ -1,0 +1,175 @@
+# 検索品質ベンチ用 gold-set (NFR-Q-08, NFR-Q-09)
+# T03 (Q-17 解決): PoC チーム作成のダミー語彙 20 件初版
+# 本番昇格時 (T21) に 50 件へ拡充 (NFR-O-05)
+# 機密語彙不在 (NFR-S-20 整合)
+version: 1
+locale: ja
+dummy_only: true
+train_eval_split: 0.8
+
+queries:
+  # === 直接検索 (10 件) ===
+  - id: q01
+    category: direct_search
+    query: "Akari kinou"
+    expected_features: ["Akari kinou"]
+    expected_categories: { requirements: 1, design: 2, test: 1, implementation: 1, other: 0 }
+    expected_min_score: 0.5
+    split: train
+    notes: "プライマリ A: 機能名直接、複数カテゴリ"
+
+  - id: q02
+    category: direct_search
+    query: "Botan touroku kinou"
+    expected_features: ["Botan touroku kinou"]
+    expected_categories: { requirements: 1, design: 1, test: 1, implementation: 1, other: 0 }
+    split: train
+
+  - id: q03
+    category: direct_search
+    query: "Catalog gamen"
+    expected_features: ["Catalog gamen"]
+    expected_categories: { design: 2, test: 1, implementation: 1 }
+    split: train
+
+  - id: q04
+    category: direct_search
+    query: "Denwa API"
+    expected_features: ["Denwa API"]
+    expected_categories: { design: 1, implementation: 2, test: 1 }
+    split: train
+
+  - id: q05
+    category: direct_search
+    query: "Eigyou shori"
+    expected_features: ["Eigyou shori"]
+    expected_categories: { requirements: 1, design: 1, implementation: 1 }
+    split: train
+
+  - id: q06
+    category: direct_search
+    query: "Furiwake batch"
+    expected_features: ["Furiwake batch"]
+    expected_categories: { design: 1, implementation: 1, test: 1 }
+    split: train
+
+  - id: q07
+    category: direct_search
+    query: "Gappei chouhyou"
+    expected_features: ["Gappei chouhyou"]
+    expected_categories: { requirements: 1, design: 1 }
+    split: eval
+
+  - id: q08
+    category: direct_search
+    query: "Houkoku service"
+    expected_features: ["Houkoku service"]
+    expected_categories: { design: 1, implementation: 1 }
+    split: train
+
+  - id: q09
+    category: direct_search
+    query: "Ikkatsu shori"
+    expected_features: ["Ikkatsu shori"]
+    expected_categories: { design: 1, test: 1, implementation: 1 }
+    split: train
+
+  - id: q10
+    category: direct_search
+    query: "Jouhou kanri kinou"
+    expected_features: ["Jouhou kanri kinou"]
+    expected_categories: { requirements: 1, design: 1, implementation: 1, test: 1 }
+    split: eval
+
+  # === alias 検証 (3 件) ===
+  - id: q11
+    category: alias
+    query: "Akari 機能"
+    expected_features: ["Akari kinou"]
+    expected_alias_hits: ["Akari 機能", "Akari-kinou"]
+    notes: "半角スペース / ハイフン揺れ吸収"
+    split: train
+
+  - id: q12
+    category: alias
+    query: "あかり機能"
+    expected_features: ["Akari kinou"]
+    expected_alias_hits: ["あかり機能"]
+    notes: "ローマ字↔ひらがな揺れ"
+    split: eval
+
+  - id: q13
+    category: alias
+    query: "BOTAN touroku"
+    expected_features: ["Botan touroku kinou"]
+    expected_alias_hits: ["BOTAN touroku"]
+    notes: "大文字小文字揺れ"
+    split: train
+
+  # === 影響範囲 (3 件) ===
+  - id: q14
+    category: impact
+    query: "Akari kinou"
+    use_endpoint: "/impact-analysis"
+    expected_co_occurring: ["Botan touroku kinou", "Denwa API"]
+    expected_min_cooccurrence_score: 0.4
+    notes: "プライマリ: 影響範囲調査"
+    split: train
+
+  - id: q15
+    category: impact
+    query: "Catalog gamen"
+    use_endpoint: "/impact-analysis"
+    expected_co_occurring: ["Houkoku service"]
+    split: eval
+
+  - id: q16
+    category: impact
+    query: "Furiwake batch"
+    use_endpoint: "/impact-analysis"
+    expected_co_occurring: ["Eigyou shori"]
+    split: train
+
+  # === archived 警告 (2 件) ===
+  - id: q17
+    category: archived
+    query: "Kyuu kinou"
+    expected_features: ["Kyuu kinou"]
+    expected_archived_count: 2
+    expected_warning_flag: "archived"
+    notes: "old_docs 配下、警告必須"
+    split: train
+
+  - id: q18
+    category: archived
+    query: "Ridarekutto shori"
+    expected_features: ["Ridarekutto shori"]
+    expected_archived_count: 1
+    expected_warning_flag: "archived"
+    split: eval
+
+  # === 代表ファイル選定 (2 件) ===
+  - id: q19
+    category: representative_file
+    query: "Akari kinou sekkei"
+    expected_representative_naming: "_saishin"
+    expected_variants_count: 2
+    expected_variants_naming: ["_v1", "_v2"]
+    notes: "v1 / v2 / saishin の 3 件から saishin を代表に"
+    split: train
+
+  - id: q20
+    category: representative_file
+    query: "Botan touroku sekkei"
+    expected_representative_naming: "_v3"
+    expected_variants_count: 2
+    expected_variants_naming: ["_v1", "_v2"]
+    notes: "v1 / v2 / v3 の 3 件から v3 を代表に"
+    split: eval
+
+# 合否判定 (NFR-Q-08 / NFR-Q-09)
+acceptance_criteria:
+  ndcg_at_20: 0.75
+  mrr: 0.6
+  classifier_macro_f1: 0.7
+  ci_regression_threshold: 0.05    # 前回 main 比 -5% で fail

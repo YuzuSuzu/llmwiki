@@ -1,0 +1,105 @@
+# 分類器 汎用辞書 (FR-32, FR-33)
+# 業務固有層は state/dict/business.dpapi (DPAPI 保護) に分離。
+# このファイルは PoC チームが整備、業務固有層は本番昇格時 (T21) に業務担当者が拡充。
+version: 1
+locale: ja
+
+requirements:
+  folder_patterns:
+    - "requirements/"
+    - "要件/"
+    - "yoken/"
+    - "youken/"
+    - "specs/requirements/"
+  name_patterns:
+    - "_要件"
+    - "_youken"
+    - "_yoken"
+    - "_req"
+    - "_requirement"
+    - "_要件定義"
+
+design:
+  folder_patterns:
+    - "design/"
+    - "docs/design/"
+    - "設計/"
+    - "sekkei/"
+    - "specs/design/"
+  name_patterns:
+    - "_設計"
+    - "_sekkei"
+    - "_spec"
+    - "_specification"
+    - "_kihon_sekkei"
+    - "_shousai_sekkei"
+    - "_基本設計"
+    - "_詳細設計"
+
+implementation:
+  folder_patterns:
+    - "src/"
+    - "impl/"
+    - "lib/"
+    - "main/"
+  extensions:
+    - ".py"
+    - ".java"
+    - ".cs"
+    - ".js"
+    - ".ts"
+    - ".go"
+    - ".rb"
+    - ".rs"
+    - ".sql"
+    - ".cpp"
+    - ".c"
+    - ".h"
+  name_patterns:
+    - "Controller"
+    - "Service"
+    - "Repository"
+    - "Handler"
+    - "Manager"
+
+test:
+  folder_patterns:
+    - "tests/"
+    - "test/"
+    - "テスト/"
+    - "spec/"
+    - "__tests__/"
+  name_patterns:
+    - "_test"
+    - "_tc"
+    - "_testcase"
+    - "_テストケース"
+    - "_テスト仕様"
+    - ".test"
+    - ".spec"
+    - "test_"
+
+# 旧資料・archive 判定キーワード (NFR-S-12 警告フラグ)
+old_archive_keywords:
+  - "old"
+  - "archive"
+  - "backup"
+  - "bk"
+  - "deprecated"
+  - "廃止"
+  - "旧"
+  - "過去"
+  - "退避"
+  - "obsolete"
+  - "legacy"
+
+# 機能名抽出の接尾辞辞書 (FR-04)
+feature_suffixes:
+  - "機能"
+  - "画面"
+  - "API"
+  - "処理"
+  - "要件"
+  - "バッチ"
+  - "帳票"
+  - "サービス"

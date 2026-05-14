@@ -1,0 +1,50 @@
+# Feature Locator 設定ファイル (T06 Phase 1 dummy ローカル動作確認用)
+# 出典: config/default.yaml をベースに target_roots を state/dummy_test/ に書き換え
+# 用途: `python -m feature_locator.cli scan --config config/dummy.yaml`
+
+scan:
+  target_roots:
+    - path: "state/dummy_test/ProjectAlpha"
+      label: "dummy-alpha"
+      backend: "local_fs"
+    - path: "state/dummy_test/ProjectBeta"
+      label: "dummy-beta"
+      backend: "local_fs"
+
+  network:
+    auth_mode: "domain_integrated"
+    timeout_seconds: 30
+    retry_count: 3
+    on_unreachable: "skip_and_log"
+    circuit_breaker_threshold: 10
+
+  include_extensions:
+    - ".md"
+    - ".txt"
+    - ".csv"
+    - ".xlsx"
+    - ".docx"
+    - ".pptx"
+    - ".pdf"
+
+  exclude_dirs:
+    - ".git"
+    - "node_modules"
+    - "__pycache__"
+    - ".venv"
+    - "venv"
+
+  old_archive_keywords:
+    - "old"
+    - "archive"
+    - "backup"
+    - "deprecated"
+    - "旧"
+    - "過去"
+
+logging:
+  level: "INFO"
+  format: "json"
+  output_dir: "state/run_logs"
+  retention_days: 3
+  masking_enabled: true

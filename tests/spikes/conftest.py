@@ -1,22 +1,16 @@
-"""スパイク共通フィクスチャ (プレースホルダ).
+"""スパイク共通フィクスチャ (Windows 11 ローカル PC 動作版).
 
 参照: doc/output/05_poc_spike_plan.md §2.5 ダミーデータ生成 / 付録 A.1 共通フィクスチャ
 
 本 conftest は `tests/spikes/` 配下のスパイクテストでのみ使用される。
-親 `tests/conftest.py` (別エージェントが作成予定) と衝突しないよう、
-fixture スコープを spikes 専用に閉じる。
-
-実機担当者の作業:
-    1. `scripts/generate_dummy_data.py` を実装 (§2.5 のスキーマ準拠)
-    2. `scripts/apply_dummy_acls.ps1` で NTFS ACL をバルク設定
-    3. 環境変数 `SPIKE_TEST_SID` / `SPIKE_UNC_ROOT` を設定
-    4. `state/spike_fixtures/` に固定データセットを配置
-    5. 各 fixture の `NotImplementedError` を実装に差し替え
+Windows Server 2022 / AD / 物理 UNC サーバが無い前提で、現状の Windows 11 PC
+だけで PoC を完走できるよう、ローカルパスベースのダミーデータを生成する。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import time
@@ -26,6 +20,9 @@ from typing import Callable
 import pytest
 
 
+logger = logging.getLogger(__name__)
+
+
 # ---------------------------------------------------------------------------
 # セッション固定: 乱数シード (NFR-M-12 整合 / §2.4 #6 再現性)
 # ---------------------------------------------------------------------------
@@ -33,7 +30,6 @@ import pytest
 def fix_seeds() -> None:
     """乱数シード固定. PYTHONHASHSEED は pytest 起動前に設定すること推奨."""
     random.seed(42)
-    # numpy はオプション依存にする (未インストール環境でも skip 可能)
     try:
         import numpy as np  # type: ignore
 
@@ -59,10 +55,7 @@ def spike_results_dir() -> Path:
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def write_verdict(spike_results_dir: Path) -> Callable[..., None]:
-    """verdict.json を書き出すヘルパ.
-
-    §2.6 v0.3 スキーマ (plan_b 欄拡張) 準拠.
-    """
+    """verdict.json 書き出し (§2.6 v0.3 スキーマ準拠)."""
 
     def _write(
         spike_id: str,
@@ -88,7 +81,7 @@ def write_verdict(spike_results_dir: Path) -> Callable[..., None]:
             "plan_b_id": plan_b_id,
             "requires_requirement_change": requires_requirement_change,
             "requires_arch_change": requires_arch_change,
-            "operator": os.environ.get("SPIKE_OPERATOR", "unknown"),
+            "operator": os.environ.get("SPIKE_OPERATOR", "local-poc"),
             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "re_execution_count": 0,
             "previous_verdict_id": None,
@@ -96,114 +89,113 @@ def write_verdict(spike_results_dir: Path) -> Callable[..., None]:
         (out_dir / "verdict.json").write_text(
             json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        logger.info("verdict written: %s verdict=%s", spike_id, verdict)
 
     return _write
 
 
 # ---------------------------------------------------------------------------
-# ダミーパス fixtures (NotImplementedError プレースホルダ)
+# 現ユーザ SID 取得 (Windows 11 ローカル PoC 用)
 # ---------------------------------------------------------------------------
 @pytest.fixture
-def dummy_paths_10k(tmp_path: Path) -> list[str]:
-    """1 万ファイルのダミーパス.
+def current_user_sid() -> str:
+    """現ユーザの SID を取得. Windows + pywin32 必須.
 
-    TODO(spike): scripts/generate_dummy_data.py から呼び出すか、
-    本 fixture 内で `--files 10000 --users 1 --visibility-rate 0.5` 相当を生成する.
-    各ファイルには `icacls` で 3 ACE を設定 (Domain Users:R, svc_featlocator:R, test SID:R).
-
-    暫定実装: 空ファイル touch のみ (ACL は別途設定). 実機では
-    scripts/apply_dummy_acls.ps1 で NTFS ACL バルク適用を行う.
+    実機 AD SID 無しでも動かせるよう、ログイン中のローカルアカウント SID を返す.
     """
-    raise NotImplementedError(
-        "実機で scripts/generate_dummy_data.py + apply_dummy_acls.ps1 を整備後に有効化"
-    )
+    try:
+        import win32api  # type: ignore
+        import win32security  # type: ignore
+    except ImportError:
+        pytest.skip("pywin32 未インストール (Windows ローカル PC 必須)")
+
+    user_name = win32api.GetUserName()
+    sid, _, _ = win32security.LookupAccountName(None, user_name)
+    sid_str = win32security.ConvertSidToStringSid(sid)
+    return sid_str
+
+
+@pytest.fixture
+def test_sid(current_user_sid: str) -> str:
+    """テスト SID. 環境変数 SPIKE_TEST_SID 優先、無ければ現ユーザ SID."""
+    sid = os.environ.get("SPIKE_TEST_SID")
+    return sid if sid else current_user_sid
+
+
+# ---------------------------------------------------------------------------
+# ローカルダミーファイル生成 (tmp_path ベース)
+# ---------------------------------------------------------------------------
+def _generate_dummy_files(root: Path, count: int) -> list[str]:
+    """tmp_path 配下に count 個の空ファイルを生成し、絶対パス文字列リストを返す.
+
+    フォルダを 1000 ファイルごとに分割しスキャン時の os.scandir を意識した
+    現実的な階層構造にする.
+    """
+    paths: list[str] = []
+    for i in range(count):
+        subdir = root / f"bucket_{i // 1000:04d}"
+        subdir.mkdir(parents=True, exist_ok=True)
+        p = subdir / f"file_{i:06d}.txt"
+        # 軽量に keep する: 短い token 付き
+        p.write_text(f"feature token_{i % 100} sample content", encoding="utf-8")
+        paths.append(str(p))
+    return paths
+
+
+@pytest.fixture
+def dummy_paths_100(tmp_path: Path) -> list[str]:
+    """100 ファイル分のローカルパス."""
+    return _generate_dummy_files(tmp_path, 100)
+
+
+@pytest.fixture
+def dummy_paths_1k(tmp_path: Path) -> list[str]:
+    """1,000 ファイル分のローカルパス."""
+    return _generate_dummy_files(tmp_path, 1000)
+
+
+@pytest.fixture
+def dummy_paths_10k(tmp_path: Path) -> list[str]:
+    """10,000 ファイル分のローカルパス (ACL は OS の継承既定値のみ)."""
+    return _generate_dummy_files(tmp_path, 10000)
 
 
 @pytest.fixture
 def dummy_paths_100k(tmp_path: Path) -> list[str]:
-    """10 万ファイルのダミーパス (スパイク 02 大規模 / スパイク 08 容量試験).
+    """10 万ファイル. Windows 11 PC では生成だけで重いので、
+    必要なら SPIKE_LARGE_CORPUS=1 を要求.
 
-    TODO(spike): 1 万版と同様、scripts/generate_dummy_data.py 経由で生成する.
-    生成時間は 5〜10 分を見込む (NTFS ACL 適用込み).
+    既定では skip し、軽量代替として 10,000 ファイルを返す.
     """
-    raise NotImplementedError(
-        "実機で 10 万ファイル + ACL 適用 (約 5〜10 分) を整備後に有効化"
-    )
+    if os.environ.get("SPIKE_LARGE_CORPUS") != "1":
+        pytest.skip(
+            "100k ファイル生成は SPIKE_LARGE_CORPUS=1 で明示有効化が必要 "
+            "(Windows 11 PC では生成だけで 1-2 分かかる)"
+        )
+    return _generate_dummy_files(tmp_path, 100_000)
 
 
+# ---------------------------------------------------------------------------
+# ローカル UNC ルート ($C ドライブ admin share)
+# ---------------------------------------------------------------------------
 @pytest.fixture
-def test_sid() -> str:
-    """テスト SID (AD テスト OU の機械生成アカウント).
+def dummy_unc_root(tmp_path: Path) -> str:
+    """ローカル PC で動かす UNC ライク ルート.
 
-    環境変数 SPIKE_TEST_SID から取得. 未設定なら skip.
-    例: S-1-5-21-1234567890-1234567890-1234567890-1001
+    優先順位:
+        1. 環境変数 SPIKE_UNC_ROOT (実 UNC を指定)
+        2. \\\\127.0.0.1\\C$\\<tmp> (admin share, 管理者権限必要)
+        3. tmp_path フォールバック (UNC でない通常パス)
     """
-    sid = os.environ.get("SPIKE_TEST_SID")
-    if not sid:
-        pytest.skip("SPIKE_TEST_SID 未設定 (例: S-1-5-21-... 形式の AD テストユーザ SID)")
-    return sid
-
-
-@pytest.fixture
-def dummy_unc_root() -> str:
-    """ダミー UNC ルートのパス.
-
-    環境変数 SPIKE_UNC_ROOT で上書き可. 既定はローカルテスト共有.
-    実機では `\\fileserver\\share\\spike03` 形式.
-    """
-    return os.environ.get("SPIKE_UNC_ROOT", r"\\localhost\test_share")
-
-
-@pytest.fixture
-def dummy_unc_root_secondary() -> str:
-    """2 つめの UNC ルート (スパイク 04 ネット断試験用).
-
-    切断側ルート. 環境変数 SPIKE_UNC_ROOT_SECONDARY で指定.
-    """
-    root = os.environ.get("SPIKE_UNC_ROOT_SECONDARY")
-    if not root:
-        pytest.skip("SPIKE_UNC_ROOT_SECONDARY 未設定 (例: \\\\fs02\\share\\spike04)")
-    return root
-
-
-@pytest.fixture
-def dummy_sids_100() -> list[str]:
-    """100 ユーザ分のテスト SID 一覧.
-
-    TODO(spike): AD テスト OU の `TestUser_001` 〜 `TestUser_100` の SID を
-    PowerShell `Get-ADUser | Select SID` で抽出し dummy_sids.txt に保存,
-    本 fixture で読み込む.
-    """
-    raise NotImplementedError(
-        "AD テスト OU の SID 100 件を dummy_sids.txt に整備後に有効化"
-    )
-
-
-@pytest.fixture
-def fts5_db_10k(tmp_path: Path):
-    """1 万ファイル分の FTS5 index DB.
-
-    TODO(spike): pysqlite3-binary (FTS5 オプション付) で本番スキーマ同一 DDL を投入.
-    本番スキーマは FD §3 の `files` / `file_acls` / `feature_acls` / `audit_log` 等.
-    """
-    raise NotImplementedError(
-        "FTS5 オプション付 sqlite3 で本番スキーマ準拠の files テーブル投入が必要"
-    )
-
-
-@pytest.fixture
-def fts5_db_100k(tmp_path: Path):
-    """10 万ファイル分の FTS5 index DB (スパイク 02 大規模シナリオ)."""
-    raise NotImplementedError("10 万 FTS5 index 構築 (約 2 分) 整備後に有効化")
+    env_root = os.environ.get("SPIKE_UNC_ROOT")
+    if env_root:
+        return env_root
+    return str(tmp_path)
 
 
 @pytest.fixture
 def fake_clock():
-    """NFR-M-12 整合の Clock Port (DR2 Critical 3).
-
-    レイテンシ計測自体は perf_counter で OK だが,
-    業務ロジック (audit_log の hash chain, TTL 判定) には FakeClock を注入する.
-    """
+    """テスト用 Clock Port (DR2 Critical 3)."""
 
     class FakeClock:
         def __init__(self, start: float = 0.0) -> None:
@@ -216,13 +208,3 @@ def fake_clock():
             self._now += dt
 
     return FakeClock()
-
-
-@pytest.fixture
-def spike_base_url() -> str:
-    """スパイク 04/05/06 用 API base URL.
-
-    実機では別プロセスで FastAPI スケルトンを起動済み前提.
-    環境変数 SPIKE_BASE_URL で上書き可.
-    """
-    return os.environ.get("SPIKE_BASE_URL", "http://localhost:8000")

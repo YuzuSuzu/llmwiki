@@ -52,6 +52,13 @@ wiki/folders/
 wiki/indexes/
 backup/
 
+# Spike / benchmark results
+spike_results/
+benchmark_results/
+
+# Test results / reports
+test-results/
+
 # Editor temp
 *.swp
 *~

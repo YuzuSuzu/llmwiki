@@ -36,6 +36,12 @@ dependencies = [
   "jinja2>=3.1,<4.0",
   # YAML config
   "pyyaml>=6.0,<7.0",
+  # Bitmap / 集合演算 (NFR-P-04, L1 キャッシュ)
+  "pyroaring>=0.4,<1.0",
+  # async sqlite (T01 spike 06 audit queue, NFR-O-06)
+  "aiosqlite>=0.20,<1.0",
+  # プロセス監視 (T01 spike 08 RSS 計測)
+  "psutil>=5.9,<7.0",
 ]
 
 [project.optional-dependencies]

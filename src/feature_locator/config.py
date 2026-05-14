@@ -1,26 +1,150 @@
-"""YAML 設定ファイル読込スケルトン。
+"""YAML 設定ファイル読込 (T06 Phase 1)。
 
-実装方針 (Phase 1 以降で具体化):
+Phase 1 Scanner が必要とする最小限のサブセットのみを読み込む:
 
-- YAML を読み込み Pydantic ``Config`` モデルに検証する
-- secrets は DPAPI 経由 (``infrastructure.credential.DpapiCredentialProvider``)
-- 環境変数オーバーライドは ``pydantic-settings`` で実装予定
-- ``target_roots`` / ``llm_mode`` / ``acl_cache`` 等のセクションを持つ
+- ``scan.target_roots``: 巡回対象 (path / label / backend)
+- ``scan.include_extensions`` / ``scan.exclude_dirs`` / ``scan.old_archive_keywords``
+- ``scan.network``: UNC タイムアウト等
+- ``logging``: ログ設定
 
-参照: 04_architecture.md §5.2 / 09_implementation_roadmap.md Phase 0
+Phase 2 以降で他セクション (auth / acl / search / llm 等) を拡張予定。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass(frozen=True)
+class TargetRoot:
+    """巡回対象ルート 1 件。
+
+    Attributes:
+        path: 絶対パスまたは UNC パス。
+        label: 表示用ラベル (audit 系の絞り込みキー)。
+        backend: ``local_fs`` または ``unc``。
+    """
+
+    path: str
+    label: str
+    backend: str
+
+
+@dataclass(frozen=True)
+class NetworkConfig:
+    """UNC ネットワーク設定。"""
+
+    auth_mode: str = "domain_integrated"
+    timeout_seconds: int = 30
+    retry_count: int = 3
+    on_unreachable: str = "skip_and_log"
+    circuit_breaker_threshold: int = 10
+
+
+@dataclass(frozen=True)
+class ScanConfig:
+    """``scan`` セクション。"""
+
+    target_roots: tuple[TargetRoot, ...]
+    include_extensions: tuple[str, ...]
+    exclude_dirs: tuple[str, ...]
+    old_archive_keywords: tuple[str, ...] = field(default_factory=tuple)
+    network: NetworkConfig = field(default_factory=NetworkConfig)
+
+
+@dataclass(frozen=True)
+class LoggingConfig:
+    """``logging`` セクション。"""
+
+    level: str = "INFO"
+    format: str = "json"
+    output_dir: str = "state/run_logs"
+    retention_days: int = 3
+    masking_enabled: bool = True
 
 
 @dataclass(frozen=True)
 class Config:
-    """設定ファイルのトップレベル構造（プレースホルダ）。"""
+    """設定ファイルのトップレベル構造。"""
 
     config_path: Path
+    scan: ScanConfig
+    logging: LoggingConfig
+
+
+def _coerce_target_roots(raw: list[dict[str, Any]] | None) -> tuple[TargetRoot, ...]:
+    """target_roots の YAML 構造を ``TargetRoot`` に変換する。"""
+    if not raw:
+        return ()
+    result: list[TargetRoot] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f"scan.target_roots[{idx}] is not a mapping")
+        path = entry.get("path")
+        if not path or not isinstance(path, str):
+            raise ValueError(f"scan.target_roots[{idx}].path is required (string)")
+        label = entry.get("label") or f"root-{idx}"
+        backend = entry.get("backend") or "local_fs"
+        if backend not in ("local_fs", "unc"):
+            raise ValueError(
+                f"scan.target_roots[{idx}].backend must be 'local_fs' or 'unc', got {backend!r}"
+            )
+        result.append(TargetRoot(path=path, label=str(label), backend=str(backend)))
+    return tuple(result)
+
+
+def _coerce_scan(raw: dict[str, Any] | None) -> ScanConfig:
+    """``scan`` セクションを変換する。"""
+    if raw is None:
+        raise ValueError("config.scan section is required")
+    if not isinstance(raw, dict):
+        raise ValueError("config.scan must be a mapping")
+
+    target_roots = _coerce_target_roots(raw.get("target_roots"))
+    if not target_roots:
+        raise ValueError("config.scan.target_roots must contain at least one entry")
+
+    include_extensions = tuple(raw.get("include_extensions") or ())
+    exclude_dirs = tuple(raw.get("exclude_dirs") or ())
+    old_archive_keywords = tuple(raw.get("old_archive_keywords") or ())
+
+    net_raw = raw.get("network") or {}
+    if not isinstance(net_raw, dict):
+        raise ValueError("config.scan.network must be a mapping")
+    network = NetworkConfig(
+        auth_mode=str(net_raw.get("auth_mode", "domain_integrated")),
+        timeout_seconds=int(net_raw.get("timeout_seconds", 30)),
+        retry_count=int(net_raw.get("retry_count", 3)),
+        on_unreachable=str(net_raw.get("on_unreachable", "skip_and_log")),
+        circuit_breaker_threshold=int(net_raw.get("circuit_breaker_threshold", 10)),
+    )
+
+    return ScanConfig(
+        target_roots=target_roots,
+        include_extensions=include_extensions,
+        exclude_dirs=exclude_dirs,
+        old_archive_keywords=old_archive_keywords,
+        network=network,
+    )
+
+
+def _coerce_logging(raw: dict[str, Any] | None) -> LoggingConfig:
+    """``logging`` セクションを変換する (省略可)。"""
+    if raw is None:
+        return LoggingConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("config.logging must be a mapping")
+    return LoggingConfig(
+        level=str(raw.get("level", "INFO")),
+        format=str(raw.get("format", "json")),
+        output_dir=str(raw.get("output_dir", "state/run_logs")),
+        retention_days=int(raw.get("retention_days", 3)),
+        masking_enabled=bool(raw.get("masking_enabled", True)),
+    )
 
 
 def load_config(path: Path) -> Config:
@@ -33,6 +157,24 @@ def load_config(path: Path) -> Config:
         検証済の ``Config`` インスタンス。
 
     Raises:
-        NotImplementedError: Phase 0 では未実装。
+        FileNotFoundError: ファイルが存在しない。
+        ValueError: スキーマが不正。
+        yaml.YAMLError: YAML 構文エラー。
     """
-    raise NotImplementedError("config.load_config は Phase 1 (T06) で実装する")
+    if not isinstance(path, Path):
+        path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"config file not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"config path is not a file: {path}")
+
+    with path.open("r", encoding="utf-8") as fp:
+        raw = yaml.safe_load(fp)
+    if not isinstance(raw, dict):
+        raise ValueError(f"config root must be a mapping, got {type(raw).__name__}")
+
+    return Config(
+        config_path=path.resolve(),
+        scan=_coerce_scan(raw.get("scan")),
+        logging=_coerce_logging(raw.get("logging")),
+    )

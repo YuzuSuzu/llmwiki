@@ -10,7 +10,6 @@ Phase 0 ではサブコマンドのシグネチャだけ登録し、本体はす
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import typer
 
@@ -33,7 +32,37 @@ def daily(config: Path = typer.Option(..., "--config", "-c", help="config.yaml �
 @app.command("scan")
 def scan(config: Path = typer.Option(..., "--config", "-c")) -> None:
     """target_roots を巡回し差分を検出する (Read-Only)。"""
-    raise NotImplementedError("CLI: scan は Phase 1 (T06) で実装する")
+    import json
+    import logging
+
+    from feature_locator.application.scanner_service import ScannerService
+
+    logger = logging.getLogger(__name__)
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format='{"level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
+        )
+
+    cfg_path = Path(config).resolve()
+    logger.info("scan starting", extra={"config": str(cfg_path)})
+    service = ScannerService.from_config_path(cfg_path)
+    report = service.run_once()
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": report.run_id,
+                "db_path": report.db_path,
+                "added": report.added,
+                "modified": report.modified,
+                "deleted": report.deleted,
+                "unchanged": report.unchanged,
+                "errors": len(report.errors),
+                "roots_scanned": report.roots_scanned,
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("convert")
@@ -72,7 +101,7 @@ def update_wiki(config: Path = typer.Option(..., "--config", "-c")) -> None:
 @app.command("search-feature")
 def search_feature(
     query: str = typer.Argument(..., help="検索クエリ"),
-    user: Optional[str] = typer.Option(None, "--user", help="OBO 実行ユーザ (admin only)"),
+    user: str | None = typer.Option(None, "--user", help="OBO 実行ユーザ (admin only)"),
 ) -> None:
     """機能検索 (/search-feature 相当)。"""
     raise NotImplementedError("CLI: search-feature は Phase 6 (T12) で実装する")
@@ -111,11 +140,11 @@ def db_upgrade(
 ) -> None:
     """Alembic で DB スキーマを最新化する (state/index.db を作成・更新)。"""
     import logging
-    import subprocess  # noqa: S404  -- alembic CLI 呼出のみ、内部入力なし
+    import subprocess
 
     logger = logging.getLogger(__name__)
     logger.info("Running alembic upgrade %s", revision)
-    result = subprocess.run(  # noqa: S603,S607
+    result = subprocess.run(
         ["alembic", "upgrade", revision],
         check=False,
         capture_output=True,
@@ -133,11 +162,11 @@ def db_downgrade(
 ) -> None:
     """Alembic で DB スキーマを 1 つ戻す (検証用)。"""
     import logging
-    import subprocess  # noqa: S404
+    import subprocess
 
     logger = logging.getLogger(__name__)
     logger.info("Running alembic downgrade %s", revision)
-    result = subprocess.run(  # noqa: S603,S607
+    result = subprocess.run(
         ["alembic", "downgrade", revision],
         check=False,
         capture_output=True,
@@ -152,9 +181,9 @@ def db_downgrade(
 @app.command("db-current")
 def db_current() -> None:
     """現在の DB リビジョンを表示する。"""
-    import subprocess  # noqa: S404
+    import subprocess
 
-    result = subprocess.run(  # noqa: S603,S607
+    result = subprocess.run(
         ["alembic", "current"], check=False, capture_output=True, text=True
     )
     typer.echo(result.stdout)

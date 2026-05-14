@@ -185,9 +185,43 @@ def similarity(config: Path = typer.Option(..., "--config", "-c")) -> None:
 
 
 @app.command("update-wiki")
-def update_wiki(config: Path = typer.Option(..., "--config", "-c")) -> None:
-    """Wiki (Markdown) を atomic swap で再生成する。"""
-    raise NotImplementedError("CLI: update-wiki は Phase 5 (T11) で実装する")
+def update_wiki(
+    config: Path = typer.Option(..., "--config", "-c"),
+    wiki_dir: Path | None = typer.Option(
+        None, "--wiki-dir", help="出力ルートを上書き (省略時 state/wiki)"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """Wiki (Markdown) を atomic swap で再生成する (T11 Phase 5)。"""
+    import json
+    import logging
+
+    from feature_locator.application.wiki_service import WikiService
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    cfg_path = Path(config).resolve()
+    logger.info("update-wiki starting", extra={"config": str(cfg_path)})
+    service = WikiService.from_config_path(
+        cfg_path,
+        db_path=str(db_path) if db_path else None,
+        wiki_dir=Path(wiki_dir) if wiki_dir else None,
+    )
+    report = service.run_once()
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": report.run_id,
+                "wiki_dir": report.wiki_dir,
+                "features_rendered": report.features_rendered,
+                "folders_rendered": report.folders_rendered,
+                "indexes_rendered": report.indexes_rendered,
+                "errors": len(report.errors),
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 # -----------------------------------------------------------------------------

@@ -7,6 +7,7 @@
 補助 (T10 Phase 4): EditDistanceIndex / RepresentativeSelector
     (類似機能 / 代表ファイル選定の抽象境界)
 補助 (T15 Phase 9b): AclProvider / SidReuseDetector (NTFS ACL 抽象境界)
+補助 (T11 Phase 5): WikiPageRenderer (Wiki Markdown 生成の抽象境界)
 """
 
 from feature_locator.domain.ports.acl_provider import AclProvider, SidReuseDetector
@@ -21,6 +22,7 @@ from feature_locator.domain.ports.file_classifier import FileClassifier
 from feature_locator.domain.ports.representative_selector import (
     RepresentativeSelector,
 )
+from feature_locator.domain.ports.wiki_renderer import WikiPageRenderer
 
 __all__ = [
     "AclProvider",
@@ -32,4 +34,5 @@ __all__ = [
     "FileClassifier",
     "RepresentativeSelector",
     "SidReuseDetector",
+    "WikiPageRenderer",
 ]

@@ -1,0 +1,127 @@
+{#-
+  管理者ユーザ管理 (Stitch UI 管理者ユーザ管理.html v0.3 参照)
+  - h1 必須 (a11y Critical)
+  - step-up MFA 未完了時はモーダル表示
+  - 操作ボタンは <button aria-label="...">
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter">
+  <header class="mb-8">
+    <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">ユーザ管理</h1>
+    <p class="text-body-default text-on-surface-variant max-w-3xl">
+      Feature Locator のユーザアカウントを管理します。NTFS ACL が file access の真実源、本画面はアプリレベルの identity と SID 紐付けのみを扱います。
+    </p>
+  </header>
+
+  {% if step_up_required %}
+  {# step-up MFA 未完了 → モーダル + 一覧は空 #}
+  {% from "macros/flash.html.j2" import flash %}
+  {{ flash('warning', 'この画面の操作には再認証 (TOTP) が必要です。', 'step-up-required-banner') }}
+  {% include "partials/step_up_mfa_modal.html.j2" %}
+  {% else %}
+
+  {# Toolbar #}
+  <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+    <div class="flex flex-1 items-center gap-4 w-full sm:w-auto">
+      <div class="relative w-full max-w-md">
+        <label for="admin-search" class="visually-hidden">ユーザ検索</label>
+        <span aria-hidden="true" class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+        <input id="admin-search" type="search" placeholder="Search by user ID or name..."
+               class="w-full pl-10 pr-4 py-2 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
+      </div>
+      <label for="admin-status-filter" class="visually-hidden">ステータスで絞り込み</label>
+      <select id="admin-status-filter"
+              class="py-2 pl-3 pr-10 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
+        <option value="all">All Status</option>
+        <option value="active">Active</option>
+        <option value="disabled">Disabled</option>
+      </select>
+    </div>
+    <button type="button"
+            class="bg-primary text-on-primary text-body-default font-semibold py-2 px-4 rounded-lg hover:bg-primary-container focus-ring flex items-center gap-2 transition-colors">
+      <span aria-hidden="true" class="material-symbols-outlined">add</span>
+      ユーザ追加
+    </button>
+  </div>
+
+  {# Users table #}
+  <section aria-labelledby="users-table-heading" class="bg-surface-card border border-outline-variant rounded-xl overflow-hidden shadow-sm">
+    <h2 id="users-table-heading" class="visually-hidden">ユーザ一覧</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse">
+        <caption class="visually-hidden">Feature Locator のユーザアカウント一覧</caption>
+        <thead>
+          <tr class="bg-surface-container-low border-b border-outline-variant">
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">ユーザ ID</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">表示名</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">SID</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">ステータス</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">Admin</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">作成日時</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-right">アクション</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-outline-variant text-body-default text-on-surface">
+          {% if users %}
+            {% for u in users %}
+            <tr class="hover:bg-surface-container-lowest transition-colors">
+              <td class="p-4 font-semibold {% if u.is_admin %}text-primary{% endif %}">{{ u.username }}</td>
+              <td class="p-4">{{ u.display_name or '-' }}</td>
+              <td class="p-4">
+                <div class="flex items-center gap-2">
+                  <span class="font-monospace-path text-monospace-path text-on-surface-variant">{{ u.sid_masked or '-' }}</span>
+                  {% if u.sid_masked %}
+                  <button type="button"
+                          aria-label="SID をコピー: {{ u.username }}"
+                          data-path-copy="raw"
+                          data-path-value="{{ u.sid_masked }}"
+                          class="text-outline hover:text-primary focus-ring rounded">
+                    <span aria-hidden="true" class="material-symbols-outlined text-[16px]">content_copy</span>
+                  </button>
+                  {% endif %}
+                </div>
+              </td>
+              <td class="p-4">
+                <div class="flex items-center gap-2">
+                  <span aria-hidden="true" class="w-2 h-2 rounded-full {% if u.status == 'active' %}bg-green-600{% elif u.status == 'locked' %}bg-warning-amber{% else %}bg-outline-variant{% endif %}"></span>
+                  <span class="{% if u.status == 'locked' %}text-warning-amber font-medium{% endif %}">
+                    {% if u.status == 'active' %}有効{% elif u.status == 'locked' %}ロック{% elif u.status == 'disabled' %}無効{% else %}{{ u.status }}{% endif %}
+                  </span>
+                </div>
+              </td>
+              <td class="p-4 text-center">
+                {% if u.is_admin %}
+                <span aria-label="管理者" class="material-symbols-outlined filled text-primary text-[18px]">shield_person</span>
+                {% else %}
+                <span class="text-outline-variant" aria-hidden="true">-</span>
+                {% endif %}
+              </td>
+              <td class="p-4 text-on-surface-variant">{{ u.created_at }}</td>
+              <td class="p-4 text-right">
+                <button type="button"
+                        aria-label="ユーザ操作メニュー: {{ u.username }}"
+                        class="text-outline hover:text-on-surface p-1 rounded focus-ring">
+                  <span aria-hidden="true" class="material-symbols-outlined">more_horiz</span>
+                </button>
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="7" class="p-8 text-center text-body-default text-on-surface-variant">
+                ユーザが登録されていません。
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {% from "macros/pagination.html.j2" import pager %}
+    {{ pager(None, None, "Showing 1 to %d of %d entries"|format(users|length, users|length)) }}
+  </section>
+
+  {% endif %}
+</div>
+{% endblock %}

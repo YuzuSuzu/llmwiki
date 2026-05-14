@@ -45,6 +45,11 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "/docs",
     "/openapi.json",
     "/redoc",
+    # T13 Web UI: ログイン / ログアウト / ルート / 静的アセット
+    "/login",
+    "/logout",
+    "/",
+    "/static",
 )
 
 

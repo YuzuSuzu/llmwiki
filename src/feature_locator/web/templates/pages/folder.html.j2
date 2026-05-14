@@ -1,0 +1,42 @@
+{#-
+  フォルダ詳細 (Stitch UI フォルダ詳細.html 参照、MVP)
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter">
+  <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">フォルダ詳細</h1>
+
+  <form method="get" action="/folder" class="mb-6 flex gap-3">
+    <label for="folder-path" class="visually-hidden">フォルダパス</label>
+    <input id="folder-path" name="path" type="text" value="{{ folder_path }}"
+           placeholder="\\10.100.100.100\work\ProjectA\docs"
+           class="flex-1 bg-surface-container-low border border-outline-variant rounded px-3 py-2 font-monospace-path text-monospace-path focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none">
+    <button type="submit"
+            class="px-4 py-2 bg-primary text-on-primary font-semibold rounded hover:bg-primary-container focus-ring">表示</button>
+  </form>
+
+  {% if folder_path %}
+  <section aria-labelledby="folder-summary">
+    <h2 id="folder-summary" class="font-headline-md text-headline-md text-on-surface mb-3">概要</h2>
+    <div class="bg-surface-card border border-border-subtle rounded p-card-padding">
+      <p class="text-body-default text-on-surface-variant">
+        フォルダプロファイルは T11 (Wiki 生成) と連携して詳細を表示します (PoC 段階)。
+      </p>
+      <dl class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-body-sm">
+        <div>
+          <dt class="font-label-caps text-label-caps text-on-surface-variant">Path</dt>
+          <dd class="font-monospace-path break-all m-0 mt-1">{{ folder_path }}</dd>
+        </div>
+        <div>
+          <dt class="font-label-caps text-label-caps text-on-surface-variant">Status</dt>
+          <dd class="m-0 mt-1">Pending T11/T13 integration</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+  {% else %}
+  <p class="text-body-default text-on-surface-variant">参照したいフォルダのパスを入力してください。</p>
+  {% endif %}
+</div>
+{% endblock %}

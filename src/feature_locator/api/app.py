@@ -59,6 +59,7 @@ from feature_locator.application.impact_service import impact_service_from_db_pa
 from feature_locator.application.search.search_service import search_service_from_db_path
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import get_default_db_path
+from feature_locator.web.templating import setup_web
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,9 @@ def create_app(
     app.include_router(similarity_handler.router)
     app.include_router(admin_handler.router)
     app.include_router(audit_handler.router)
+
+    # T13 Phase 7: Web UI (Jinja2 templates + /static mount + web router)
+    setup_web(app)
 
     _install_exception_handlers(app)
     return app

@@ -1,0 +1,39 @@
+/*
+ * Feature Locator: 補助 CSS (T13 Phase 7)
+ *
+ * Tailwind CDN (base.html.j2) で大半のスタイルを供給するため、
+ * 本ファイルは PoC では「補助スタイル」のみを担う。
+ * 本番ビルド (T17/T22) で PostCSS + Tailwind JIT に置換予定。
+ */
+
+/* Skip link が focus 時に可視化される (a11y) */
+.visually-hidden:focus,
+.visually-hidden:active {
+  position: static !important;
+  width: auto;
+  height: auto;
+  margin: 0;
+  clip: auto;
+  white-space: normal;
+}
+
+/* HTMX 進行中インジケータ */
+[hx-indicator],
+.htmx-indicator {
+  opacity: 0;
+  transition: opacity 200ms ease-in;
+}
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+}
+
+/* prefers-reduced-motion: トランジションを抑制 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

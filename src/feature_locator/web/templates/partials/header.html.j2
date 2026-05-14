@@ -1,0 +1,23 @@
+{#-
+  共通ヘッダ (TopAppBar) — Stitch UI / 検索結果.html 行 119-139 参照
+  - role="banner" 暗黙: <header>
+  - h1 はページ側で別途必要 (ここでは branding 用 <p>)
+-#}
+<header role="banner" class="bg-surface fixed top-0 left-0 right-0 h-[64px] z-50 border-b border-outline-variant flex justify-between items-center px-gutter">
+  <div class="flex items-center gap-3">
+    <span aria-hidden="true" class="material-symbols-outlined filled text-primary" data-icon="lock">lock</span>
+    <a href="/search" class="font-headline-md text-headline-md font-semibold text-on-surface no-underline hover:underline focus-ring rounded">
+      Feature Locator
+    </a>
+  </div>
+  <div class="flex items-center gap-3">
+    <span class="font-label-caps text-label-caps text-on-surface-variant bg-surface-container px-2 py-1 rounded hidden lg:inline">INTERNAL - LAN ONLY</span>
+    {% if current_user %}
+    <span class="font-body-sm text-body-sm text-on-surface-variant hidden md:inline">
+      {{ current_user.display_name or current_user.username }}
+      {% if current_user.is_admin %}<span class="ml-1 bg-primary-container text-on-primary-container px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase">admin</span>{% endif %}
+    </span>
+    <a href="/logout" class="font-body-sm text-body-sm text-primary hover:underline focus-ring rounded px-2 py-1">サインアウト</a>
+    {% endif %}
+  </div>
+</header>

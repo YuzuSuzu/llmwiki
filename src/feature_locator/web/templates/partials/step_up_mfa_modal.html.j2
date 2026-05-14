@@ -1,0 +1,65 @@
+{#-
+  step-up MFA モーダル (Stitch UI 管理者ユーザ管理.html 行 395-429 参照)
+  - role="dialog" + aria-modal + aria-labelledby + aria-describedby (a11y Critical)
+  - close ボタンは <button aria-label="閉じる">
+  - focus trap は app.js が担当
+-#}
+<div id="step-up-modal"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="step-up-title"
+     aria-describedby="step-up-desc"
+     class="fixed inset-0 z-[100] bg-on-surface/50 backdrop-blur-sm flex items-center justify-center p-4"
+     data-step-up-modal>
+  <div class="bg-surface-card w-full max-w-md rounded-xl shadow-lg border border-outline-variant overflow-hidden flex flex-col" tabindex="-1">
+    <div class="p-6 border-b border-outline-variant flex gap-4 items-start bg-error-container/20">
+      <div aria-hidden="true" class="w-10 h-10 rounded-full bg-error-container flex items-center justify-center shrink-0">
+        <span class="material-symbols-outlined filled text-error">gpp_maybe</span>
+      </div>
+      <div class="flex-1">
+        <h2 id="step-up-title" class="font-headline-lg text-headline-lg text-on-surface mb-2">再認証が必要です</h2>
+        <p id="step-up-desc" class="text-body-default text-on-surface-variant m-0">
+          機密性の高い操作のため、現在の TOTP コードを入力して確認してください。
+        </p>
+      </div>
+      <button type="button"
+              aria-label="モーダルを閉じる"
+              data-step-up-close
+              class="material-symbols-outlined text-outline hover:text-on-surface focus-ring rounded p-1">close</button>
+    </div>
+
+    <form method="post" action="/auth/totp-verify" class="contents"
+          hx-post="/auth/totp-verify"
+          hx-target="#step-up-modal"
+          hx-swap="outerHTML">
+      <input type="hidden" name="step_up" value="true">
+      <div class="p-6">
+        <label for="step-up-totp" class="block font-label-caps text-label-caps text-on-surface-variant mb-2">6-DIGIT TOTP CODE</label>
+        <input id="step-up-totp"
+               name="totp_code"
+               type="text"
+               inputmode="numeric"
+               pattern="[0-9]*"
+               maxlength="6"
+               required
+               autocomplete="one-time-code"
+               class="w-full text-center font-monospace-path text-headline-xl tracking-[0.5em] py-3 bg-surface-container-low border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:border-primary outline-none text-on-surface"
+               placeholder="000000">
+        <div class="mt-6 flex items-start gap-2 text-warning-amber bg-warning-amber/10 p-3 rounded-lg">
+          <span aria-hidden="true" class="material-symbols-outlined text-[18px] shrink-0 mt-0.5">info</span>
+          <p class="text-body-sm m-0">この操作は監査ログ (hash chain、追記専用) に記録されます。</p>
+        </div>
+      </div>
+      <div class="p-4 border-t border-outline-variant bg-surface-container-lowest flex justify-end gap-3">
+        <button type="button" data-step-up-close
+                class="px-4 py-2 text-body-default font-semibold text-on-surface border border-outline-variant rounded-lg hover:bg-surface-container-low focus-ring transition-colors">
+          キャンセル
+        </button>
+        <button type="submit"
+                class="px-4 py-2 text-body-default font-semibold text-on-primary bg-primary rounded-lg hover:bg-primary-container focus-ring transition-colors shadow-sm">
+          確認
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

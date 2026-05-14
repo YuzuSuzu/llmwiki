@@ -1,0 +1,40 @@
+{#-
+  汎用フォームマクロ (T13)
+  Stitch HTML から抽出した一貫したスタイルでテキスト入力 / select を提供する。
+-#}
+
+{% macro text_input(name, label, value='', input_type='text', required=False, autocomplete='off',
+                    placeholder='', help='', error='', id_prefix='') %}
+  {% set field_id = (id_prefix ~ name) if id_prefix else name %}
+  <div class="flex flex-col gap-[8px]">
+    <label for="{{ field_id }}" class="text-body-sm font-semibold text-text-primary">{{ label }}</label>
+    <input id="{{ field_id }}"
+           name="{{ name }}"
+           type="{{ input_type }}"
+           value="{{ value }}"
+           autocomplete="{{ autocomplete }}"
+           {% if required %}required{% endif %}
+           placeholder="{{ placeholder }}"
+           {% if error %}aria-invalid="true" aria-describedby="{{ field_id }}-error"{% elif help %}aria-describedby="{{ field_id }}-help"{% endif %}
+           class="w-full h-[40px] px-[12px] bg-surface-card border border-border-subtle rounded text-body-default text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-shadow">
+    {% if help and not error %}
+      <p id="{{ field_id }}-help" class="text-body-sm text-text-muted m-0">{{ help }}</p>
+    {% endif %}
+    {% if error %}
+      <p id="{{ field_id }}-error" role="alert" class="text-body-sm text-error m-0">{{ error }}</p>
+    {% endif %}
+  </div>
+{% endmacro %}
+
+{% macro select_input(name, label, options, selected='', id_prefix='') %}
+  {% set field_id = (id_prefix ~ name) if id_prefix else name %}
+  <div class="flex flex-col gap-[8px]">
+    <label for="{{ field_id }}" class="text-body-sm font-semibold text-text-primary">{{ label }}</label>
+    <select id="{{ field_id }}" name="{{ name }}"
+            class="bg-surface-container-lowest border border-outline-variant rounded px-3 py-1.5 text-body-sm text-on-surface focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none">
+      {% for value, display in options %}
+      <option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ display }}</option>
+      {% endfor %}
+    </select>
+  </div>
+{% endmacro %}

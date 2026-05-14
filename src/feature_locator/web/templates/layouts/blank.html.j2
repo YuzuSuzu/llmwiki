@@ -1,0 +1,14 @@
+{#-
+  blank layout (T13)
+  未認証 (ログイン画面 / エラーページ) で利用する中央寄せレイアウト。
+  ヘッダ / サイドナビ無し。
+-#}
+{% extends "base.html.j2" %}
+
+{% block body_class %}bg-background min-h-screen flex items-center justify-center font-body-default text-body-default text-on-surface antialiased p-4{% endblock %}
+
+{% block body %}
+<main id="main-content" class="w-full max-w-[480px]" role="main">
+  {% block main %}{% endblock %}
+</main>
+{% endblock %}

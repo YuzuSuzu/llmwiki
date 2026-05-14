@@ -20,6 +20,8 @@ dependencies = [
   # Web / API
   "fastapi>=0.115,<0.120",
   "uvicorn[standard]>=0.30,<0.35",
+  # T13 Phase 7: HTML form (multipart/form-data) decoding
+  "python-multipart>=0.0.9,<1.0",
   # DB
   "sqlalchemy>=2.0,<2.1",
   "alembic>=1.13,<2.0",

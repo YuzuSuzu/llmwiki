@@ -1,0 +1,23 @@
+{#-
+  cursor pagination マクロ (T13 MVP: 単純な prev / next ボタン)
+-#}
+
+{% macro pager(prev_url=None, next_url=None, summary='') %}
+<nav aria-label="ページ送り" class="bg-surface-container-low border-t border-outline-variant p-4 flex justify-between items-center">
+  <span class="text-body-sm text-on-surface-variant">{{ summary }}</span>
+  <div class="flex gap-2">
+    {% if prev_url %}
+    <a href="{{ prev_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">Prev</a>
+    {% else %}
+    <button type="button" disabled aria-disabled="true"
+            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">Prev</button>
+    {% endif %}
+    {% if next_url %}
+    <a href="{{ next_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">Next</a>
+    {% else %}
+    <button type="button" disabled aria-disabled="true"
+            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">Next</button>
+    {% endif %}
+  </div>
+</nav>
+{% endmacro %}

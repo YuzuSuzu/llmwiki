@@ -1,0 +1,30 @@
+{#-
+  共通サイドナビ (Stitch UI 検索結果.html 行 143-163 参照)
+  - <nav role="navigation"> + aria-label
+  - 現在ページは aria-current="page"
+-#}
+{% set nav_items = [
+  {"key": "search", "label": "Search", "icon": "search", "href": "/search"},
+  {"key": "impact", "label": "Impact analysis", "icon": "analytics", "href": "/impact/1"},
+  {"key": "folder", "label": "Folders", "icon": "folder", "href": "/folder"}
+] %}
+{% if current_user and current_user.is_admin %}
+  {% set _ = nav_items.append({"key": "admin", "label": "Admin", "icon": "settings", "href": "/ui/admin/users"}) %}
+{% endif %}
+
+<nav role="navigation" aria-label="メインナビゲーション" class="bg-surface fixed left-0 top-[64px] w-[280px] h-[calc(100vh-64px)] z-40 border-r border-outline-variant flex-col pt-4 hidden md:flex">
+  <ul class="flex flex-col">
+    {% for item in nav_items %}
+      {% set is_current = active_nav == item.key %}
+      <li>
+        <a href="{{ item.href }}"
+           {% if is_current %}aria-current="page"{% endif %}
+           class="py-3 px-4 flex items-center gap-3 font-body-sm text-body-sm focus-ring outline-none transition-all
+                  {% if is_current %}border-l-[3px] border-primary bg-surface-container-high text-primary font-semibold{% else %}text-on-surface-variant hover:bg-surface-container-low{% endif %}">
+          <span aria-hidden="true" class="material-symbols-outlined {% if is_current %}filled{% endif %}">{{ item.icon }}</span>
+          {{ item.label }}
+        </a>
+      </li>
+    {% endfor %}
+  </ul>
+</nav>

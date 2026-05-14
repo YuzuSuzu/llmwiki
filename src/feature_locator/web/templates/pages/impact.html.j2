@@ -1,0 +1,136 @@
+{#-
+  影響範囲調査ページ (Stitch UI 影響範囲調査.html v0.3 参照)
+  - 2 カラム: 左 (KPI + アコーディオン) / 右 (メタデータ)
+  - <details><summary> ベースで aria-expanded を Native に
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter grid grid-cols-1 lg:grid-cols-12 gap-gutter">
+  <div class="lg:col-span-8 flex flex-col gap-6">
+    <header>
+      <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">影響範囲調査</h1>
+      <p class="text-body-default text-on-surface-variant m-0">
+        Feature ID <span class="font-monospace-path bg-surface-variant px-2 py-1 rounded">{{ feature_id }}</span> の共起 / 関連ファイル / アーカイブ状況を表示します。
+      </p>
+    </header>
+
+    {% if error_message %}
+      {% from "macros/flash.html.j2" import flash %}
+      {{ flash('error', error_message) }}
+    {% endif %}
+
+    {% if report %}
+    {# KPI tiles #}
+    <section aria-labelledby="kpi-heading">
+      <h2 id="kpi-heading" class="visually-hidden">サマリ指標</h2>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-surface-card border border-border-subtle rounded p-4 flex flex-col items-center justify-center min-h-[120px]">
+          <span class="font-label-caps text-label-caps text-on-surface-variant mb-2">共起機能</span>
+          <span class="font-headline-xl text-headline-xl text-primary">{{ report.cooccurring|length }}</span>
+        </div>
+        <div class="bg-surface-card border border-border-subtle rounded p-4 flex flex-col items-center justify-center min-h-[120px]">
+          <span class="font-label-caps text-label-caps text-on-surface-variant mb-2">関連ファイル</span>
+          <span class="font-headline-xl text-headline-xl text-primary">
+            {% set total_files = 0 %}
+            {% for cat, lst in (report.categorized.items() if report.categorized else []) %}
+              {% set total_files = total_files + lst|length %}
+            {% endfor %}
+            {{ total_files }}
+          </span>
+        </div>
+        <div class="bg-surface-card border border-border-subtle rounded p-4 flex flex-col items-center justify-center min-h-[120px]">
+          <span class="font-label-caps text-label-caps text-on-surface-variant mb-2">信頼度</span>
+          <span class="font-headline-md text-headline-md text-on-surface">{{ "%.2f"|format(report.confidence or 0) }}</span>
+        </div>
+      </div>
+    </section>
+
+    {# 共起機能 (table) #}
+    <section aria-labelledby="cooc-heading">
+      <details class="bg-surface-card border border-border-subtle rounded overflow-hidden" open>
+        <summary class="flex items-center justify-between p-4 bg-surface-container-lowest hover:bg-surface-container-low cursor-pointer focus-ring border-b border-border-subtle">
+          <span id="cooc-heading" class="font-headline-md text-headline-md text-on-surface">1. 共起機能 (Co-occurring features)</span>
+          <span aria-hidden="true" class="material-symbols-outlined">unfold_more</span>
+        </summary>
+        {% if report.cooccurring %}
+        <table class="w-full text-left border-collapse">
+          <caption class="visually-hidden">共起機能一覧</caption>
+          <thead class="bg-surface-container border-b border-border-subtle font-label-caps text-label-caps text-on-surface-variant">
+            <tr>
+              <th scope="col" class="py-3 px-4 font-normal">機能名</th>
+              <th scope="col" class="py-3 px-4 font-normal w-24">スコア</th>
+              <th scope="col" class="py-3 px-4 font-normal w-20 text-right">アクション</th>
+            </tr>
+          </thead>
+          <tbody class="text-body-sm">
+            {% for c in report.cooccurring %}
+            <tr class="border-b border-border-subtle hover:bg-surface-bright transition-colors">
+              <td class="py-3 px-4 font-semibold text-primary">{{ c.canonical_name|default(c.name|default('')) }}</td>
+              <td class="py-3 px-4">{{ "%.2f"|format(c.score|default(0)) }}</td>
+              <td class="py-3 px-4 text-right">
+                <a href="/impact/{{ c.feature_id|default(0) }}" class="text-primary hover:underline focus-ring rounded px-2">開く</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="p-4 text-body-sm text-on-surface-variant m-0">共起機能は見つかりませんでした。</p>
+        {% endif %}
+      </details>
+    </section>
+
+    {# Archived files #}
+    {% if report.archived %}
+    <section aria-labelledby="archived-heading">
+      <details class="bg-surface-card border border-border-subtle rounded overflow-hidden opacity-80">
+        <summary class="flex items-center justify-between p-4 bg-surface-container-highest hover:bg-surface-variant cursor-pointer focus-ring">
+          <div class="flex items-center gap-2 text-warning-amber">
+            <span aria-hidden="true" class="material-symbols-outlined">warning</span>
+            <span id="archived-heading" class="font-headline-md text-headline-md">archived (Deprecated files)</span>
+          </div>
+          <span aria-hidden="true" class="material-symbols-outlined text-outline">expand_more</span>
+        </summary>
+        <ul class="p-4 flex flex-col gap-2 list-none m-0">
+          {% for f in report.archived %}
+          <li>{% set path = f.path|default('') %}{% set button_id = 'arch-' ~ loop.index %}
+            {% include "partials/path_copy_button.html.j2" %}
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+    </section>
+    {% endif %}
+
+    {% else %}
+    <p class="text-body-default text-on-surface-variant">対象の機能データが取得できませんでした。</p>
+    {% endif %}
+  </div>
+
+  {# Right rail: metadata #}
+  <aside class="lg:col-span-4" aria-labelledby="metadata-heading">
+    {% if report %}
+    <div class="bg-surface-card border border-border-subtle rounded p-card-padding flex flex-col gap-6 sticky top-6">
+      <h2 id="metadata-heading" class="font-headline-lg text-headline-lg text-on-surface border-b border-border-subtle pb-2 m-0">
+        機能メタデータ
+      </h2>
+      <dl class="flex flex-col gap-4 text-body-sm m-0">
+        <div class="flex justify-between items-center">
+          <dt class="text-on-surface-variant font-label-caps text-label-caps">Feature ID</dt>
+          <dd class="font-monospace-path bg-surface-variant px-2 py-1 rounded m-0">{{ report.feature_id }}</dd>
+        </div>
+        <div class="flex justify-between items-center">
+          <dt class="text-on-surface-variant font-label-caps text-label-caps">Canonical name</dt>
+          <dd class="text-on-surface m-0 truncate ml-2">{{ report.feature_name }}</dd>
+        </div>
+        <div class="flex justify-between items-center border-t border-border-subtle pt-4">
+          <dt class="text-on-surface-variant font-label-caps text-label-caps">信頼度</dt>
+          <dd class="text-primary font-bold m-0">{{ "%.2f"|format(report.confidence or 0) }}</dd>
+        </div>
+      </dl>
+    </div>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

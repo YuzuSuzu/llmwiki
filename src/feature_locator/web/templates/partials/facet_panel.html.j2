@@ -1,0 +1,52 @@
+{#-
+  ファセット絞り込みパネル (Stitch UI 検索結果.html 行 164-249 参照)
+  - <fieldset><legend> + aria-controls (a11y Critical)
+  - HTMX で再検索: hx-get + hx-target="#search-results"
+-#}
+<aside aria-label="検索絞り込み" class="px-4 border-t border-outline-variant pt-4 flex-1">
+  <div class="flex items-center justify-between mb-4">
+    <h2 class="font-label-caps text-label-caps text-on-surface-variant">絞り込み</h2>
+    <a href="/search?q={{ query|urlencode }}"
+       class="text-body-sm text-primary hover:underline focus-ring rounded">絞り込みをリセット</a>
+  </div>
+
+  <p class="text-body-sm text-outline mb-4 flex items-center gap-1">
+    <span aria-hidden="true" class="material-symbols-outlined text-[16px]">info</span>
+    Counts reflect accessible scope
+  </p>
+
+  <form hx-get="/search"
+        hx-target="#search-results"
+        hx-trigger="change delay:200ms"
+        hx-include="closest form"
+        hx-push-url="true"
+        class="flex flex-col gap-6">
+    <input type="hidden" name="q" value="{{ query }}">
+
+    <fieldset aria-controls="search-results">
+      <legend class="text-body-sm font-semibold mb-2">Category</legend>
+      <div class="space-y-2">
+        {% for cat in ["Requirements", "Design", "Implementation"] %}
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" name="category" value="{{ cat|lower }}"
+                 class="rounded border-outline text-primary focus:ring-2 focus:ring-primary focus:ring-offset-2 h-4 w-4">
+          <span class="text-body-sm text-on-surface flex-1">{{ cat }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <fieldset aria-controls="search-results">
+      <legend class="text-body-sm font-semibold mb-2">Period</legend>
+      <div class="space-y-2">
+        {% for p in [["all","All"], ["7d","Last 7 days"], ["30d","Last 30 days"], ["1y","Last year"]] %}
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input type="radio" name="period" value="{{ p[0] }}" {% if loop.first %}checked{% endif %}
+                 class="border-outline text-primary focus:ring-2 focus:ring-primary focus:ring-offset-2 h-4 w-4">
+          <span class="text-body-sm text-on-surface">{{ p[1] }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+  </form>
+</aside>

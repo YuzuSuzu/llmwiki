@@ -1,0 +1,85 @@
+{#-
+  検索結果ページ (Stitch UI 検索結果.html v0.3 参照)
+  - h1 必須 (a11y Critical)
+  - <main> 内に <h1>
+  - facet panel: <fieldset><legend>
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter">
+  <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">機能検索</h1>
+  <p class="text-body-default text-on-surface-variant mb-6">
+    アクセス可能な範囲内で機能を検索します。NTFS ACL と統合された可視性フィルタが適用されます。
+  </p>
+
+  {# 検索ボックス #}
+  <form method="get" action="/search" role="search" aria-label="機能検索"
+        class="mb-6 flex flex-col sm:flex-row gap-3">
+    <label for="search-q" class="visually-hidden">検索キーワード</label>
+    <div class="relative flex-1">
+      <span aria-hidden="true" class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+      <input id="search-q" name="q" type="search" value="{{ query }}"
+             autocomplete="off"
+             placeholder="例: 権限管理 / kinou / authentication"
+             class="w-full bg-surface-container-low border border-outline-variant rounded pl-10 pr-4 py-2 focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
+    </div>
+    <button type="submit"
+            class="px-4 py-2 bg-primary text-on-primary font-semibold rounded hover:bg-primary-container focus-ring">
+      検索
+    </button>
+  </form>
+
+  {% if error_message %}
+    {% from "macros/flash.html.j2" import flash %}
+    {{ flash('error', error_message, 'search-error') }}
+  {% endif %}
+
+  <div class="flex flex-col lg:flex-row gap-gutter">
+    {# Facet sidebar (mobile: 折りたたみ) #}
+    <div class="lg:w-[260px] shrink-0">
+      {% include "partials/facet_panel.html.j2" %}
+    </div>
+
+    {# Results region #}
+    <div id="search-results" aria-live="polite" class="flex-1">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="font-headline-md text-headline-md text-on-surface">
+          {% if query %}
+            アクセス可能な範囲内で {{ total }} 件
+          {% else %}
+            検索キーワードを入力してください
+          {% endif %}
+        </h2>
+        <div class="flex items-center gap-2">
+          <label for="sort-select" class="text-body-sm text-on-surface-variant">並び替え:</label>
+          <select id="sort-select" name="sort"
+                  class="bg-surface-container-lowest border border-outline-variant rounded px-3 py-1.5 text-body-sm text-on-surface focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none">
+            <option value="relevance" selected>関連度順</option>
+            <option value="modified">最終更新日</option>
+            <option value="path">パス</option>
+          </select>
+        </div>
+      </div>
+
+      {% if hits %}
+      <ul class="space-y-4 list-none p-0 m-0">
+        {% for hit in hits %}
+        <li>
+          {% include "partials/search_result_card.html.j2" %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% elif query %}
+      <p class="text-body-default text-on-surface-variant">
+        該当する機能が見つかりませんでした。別のキーワードをお試しください。
+      </p>
+      {% else %}
+      <p class="text-body-default text-on-surface-variant">
+        上の検索ボックスから検索を開始してください。
+      </p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

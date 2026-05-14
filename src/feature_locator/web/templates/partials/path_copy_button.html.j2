@@ -1,0 +1,22 @@
+{#-
+  パスコピーボタン (Stitch UI 検索結果.html 行 296)
+  クリックで navigator.clipboard.writeText (生 / Markdown / Ticket 形式)。
+  JS は web/static/js/app.js が data-path-copy 属性を扱う。
+
+  使い方:
+    {% include "partials/path_copy_button.html.j2" with context %}
+
+  必須コンテキスト:
+    path: 表示するパス文字列
+    button_id: 一意 ID
+-#}
+<div class="flex items-center gap-2 bg-surface-container-lowest border border-outline-variant rounded px-3 py-1.5 w-full max-w-full overflow-hidden">
+  <span class="font-monospace-path text-monospace-path text-text-muted truncate flex-1" title="{{ path }}">{{ path }}</span>
+  <button type="button"
+          data-path-copy="raw"
+          data-path-value="{{ path }}"
+          aria-label="ファイルパスをコピー: {{ path }}"
+          class="material-symbols-outlined text-outline hover:text-primary focus-ring rounded p-0.5 shrink-0">
+    content_copy
+  </button>
+</div>

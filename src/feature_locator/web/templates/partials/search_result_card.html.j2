@@ -1,0 +1,38 @@
+{#-
+  検索結果カード (1 件) — Stitch UI 検索結果.html 行 283-315 参照
+  context:
+    hit: dict (feature_id / canonical_name / score / file_count / project_labels / snippet)
+-#}
+<article class="bg-surface-card border border-border-subtle rounded-lg p-card-padding hover:border-outline-variant transition-colors">
+  <div class="flex items-start justify-between mb-2">
+    <div class="flex items-center gap-3 flex-wrap">
+      <a href="/impact/{{ hit.feature_id }}"
+         class="font-headline-lg text-headline-lg text-primary hover:underline focus-ring rounded">
+        {{ hit.canonical_name }}
+      </a>
+      {% for label in hit.project_labels %}
+        <span class="bg-surface-container-low border border-outline-variant text-on-surface-variant font-label-caps text-label-caps px-2 py-0.5 rounded">{{ label }}</span>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if hit.snippet %}
+  <p class="text-body-default text-on-surface-variant mb-4">{{ hit.snippet }}</p>
+  {% endif %}
+
+  <div class="flex items-center gap-4 border-t border-border-subtle pt-3 flex-wrap">
+    <span class="text-body-sm text-on-surface bg-surface-container px-2 py-0.5 rounded flex items-center gap-1">
+      <span aria-hidden="true" class="material-symbols-outlined text-[16px]">bar_chart</span>
+      score {{ "%.2f"|format(hit.score) }}
+    </span>
+    <span class="text-body-sm text-outline flex items-center gap-1">
+      <span aria-hidden="true" class="material-symbols-outlined text-[16px]">description</span>
+      {{ hit.file_count }} files
+    </span>
+    <a href="/impact/{{ hit.feature_id }}"
+       class="text-body-sm text-primary hover:underline focus-ring rounded ml-auto flex items-center gap-1">
+      <span aria-hidden="true" class="material-symbols-outlined text-[16px]">arrow_forward</span>
+      影響範囲を見る
+    </a>
+  </div>
+</article>

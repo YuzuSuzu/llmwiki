@@ -1,0 +1,21 @@
+{#-
+  フラッシュメッセージマクロ
+  level: info / warning / error / success
+-#}
+
+{% macro flash(level='info', message='', id='') %}
+  {% set _class = {
+    'info': 'bg-surface-container-low border-border-subtle text-on-surface',
+    'warning': 'bg-warning-amber/10 border-warning-amber text-warning-amber',
+    'error': 'bg-error-container border-error text-error',
+    'success': 'bg-primary-fixed border-primary text-primary'
+  }[level] %}
+  <div role="alert"
+       {% if id %}id="{{ id }}"{% endif %}
+       class="border rounded p-3 mb-4 text-body-sm flex items-start gap-2 {{ _class }}">
+    <span aria-hidden="true" class="material-symbols-outlined text-[18px] shrink-0">
+      {% if level == 'error' %}error{% elif level == 'warning' %}warning{% elif level == 'success' %}check_circle{% else %}info{% endif %}
+    </span>
+    <span class="flex-1">{{ message }}</span>
+  </div>
+{% endmacro %}

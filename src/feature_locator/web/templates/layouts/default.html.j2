@@ -1,0 +1,20 @@
+{#-
+  default layout (T13)
+  ログイン後の標準レイアウト: TopAppBar + SideNav + Main + Footer
+-#}
+{% extends "base.html.j2" %}
+
+{% block body %}
+  {% include "partials/header.html.j2" %}
+  {% include "partials/sidenav.html.j2" %}
+
+  <div class="flex flex-1 mt-[64px] overflow-hidden">
+    <main id="main-content"
+          role="main"
+          class="flex-1 md:ml-[280px] bg-background overflow-y-auto pt-2 pb-[64px] min-h-[calc(100vh-64px)]">
+      {% block main %}{% endblock %}
+    </main>
+  </div>
+
+  {% include "partials/footer.html.j2" %}
+{% endblock %}

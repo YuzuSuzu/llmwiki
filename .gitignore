@@ -45,12 +45,20 @@ state/cache/
 state/run_logs/
 state/audit/
 state/staging/
-raw/
-raw/converted/
-wiki/features/
-wiki/folders/
-wiki/indexes/
+/raw/
+/raw/converted/
+/wiki/features/
+/wiki/folders/
+/wiki/indexes/
 backup/
+
+# db.raw は source code、無視しない (前 .gitignore の `raw/` パターンが
+# `src/feature_locator/db/raw/` も巻き込んでいた既存問題への対応)
+!src/feature_locator/db/raw/
+!src/feature_locator/db/raw/**
+# ただし __pycache__/*.pyc は再無視 (上の `!**` 後に再度排除)
+**/__pycache__/
+*.pyc
 
 # Logs (logging.md: TimedRotatingFileHandler 出力先)
 logs/

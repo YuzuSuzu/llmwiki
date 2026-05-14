@@ -157,8 +157,31 @@ def extract(config: Path = typer.Option(..., "--config", "-c")) -> None:
 
 @app.command("similarity")
 def similarity(config: Path = typer.Option(..., "--config", "-c")) -> None:
-    """共起 (feature_cooccurrence) / file_groups の事前計算を実行する。"""
-    raise NotImplementedError("CLI: similarity は Phase 4 (T10) で実装する")
+    """共起 (feature_cooccurrence) / file_groups の事前計算を実行する (T10 Phase 4)。"""
+    import json
+    import logging
+
+    from feature_locator.application.similarity_service import SimilarityService
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    cfg_path = Path(config).resolve()
+    logger.info("similarity starting", extra={"config": str(cfg_path)})
+    service = SimilarityService.from_config_path(cfg_path)
+    report = service.run_once()
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": report.run_id,
+                "groups_created": report.groups_created,
+                "cooccurrence_pairs": report.cooccurrence_pairs,
+                "similarity_pairs": report.similarity_pairs,
+                "errors": len(report.errors),
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("update-wiki")
@@ -180,21 +203,86 @@ def search_feature(
 
 
 @app.command("similar-features")
-def similar_features(feature_id: str = typer.Argument(...)) -> None:
-    """類似機能検索 (/similar-features 相当)。"""
-    raise NotImplementedError("CLI: similar-features は Phase 4 (T10) で実装する")
+def similar_features(
+    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """類似機能検索 (/similar-features 相当、T10 Phase 4)。"""
+    import json
+
+    from feature_locator.application.impact_service import (
+        impact_service_from_db_path,
+    )
+
+    _ensure_basic_logging()
+    service = impact_service_from_db_path(db_path)
+    try:
+        similars = service.get_similar_features(feature_id)
+    except LookupError as exc:
+        typer.echo(f"similar-features: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(
+        json.dumps(
+            {"feature_ref": feature_id, "similar_features": similars},
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("impact-analysis")
-def impact_analysis(feature_id: str = typer.Argument(...)) -> None:
-    """影響範囲調査 (/impact-analysis 相当)。"""
-    raise NotImplementedError("CLI: impact-analysis は Phase 4 (T10) で実装する")
+def impact_analysis(
+    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
+    requesting_sid: str | None = typer.Option(
+        None, "--sid", help="NFR-S-10 visibility filter 用 SID"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """影響範囲調査 (/impact-analysis 相当、T10 Phase 4)。"""
+    import json
+
+    from feature_locator.application.impact_service import (
+        impact_report_to_json,
+        impact_service_from_db_path,
+    )
+
+    _ensure_basic_logging()
+    acl_service: object | None = None
+    if requesting_sid is not None:
+        from feature_locator.application.acl_service import acl_services_from_db_path
+
+        acl_service = acl_services_from_db_path(
+            str(db_path) if db_path else None
+        ).query_service
+
+    service = impact_service_from_db_path(db_path, acl_query_service=acl_service)
+    try:
+        report = service.analyze(feature_id, requesting_sid=requesting_sid)
+    except LookupError as exc:
+        typer.echo(f"impact-analysis: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(impact_report_to_json(report), ensure_ascii=False))
 
 
 @app.command("feature-projects")
-def feature_projects(feature_id: str = typer.Argument(...)) -> None:
-    """機能 → プロジェクト逆引き (/feature-projects 相当)。"""
-    raise NotImplementedError("CLI: feature-projects は Phase 4 (T10) で実装する")
+def feature_projects(
+    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+) -> None:
+    """機能 → プロジェクト逆引き (/feature-projects 相当、T10 Phase 4)。"""
+    import json
+
+    from feature_locator.application.impact_service import (
+        impact_service_from_db_path,
+    )
+
+    _ensure_basic_logging()
+    service = impact_service_from_db_path(db_path)
+    try:
+        result = service.get_project_labels(feature_id)
+    except LookupError as exc:
+        typer.echo(f"feature-projects: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(result, ensure_ascii=False))
 
 
 @app.command("ask")

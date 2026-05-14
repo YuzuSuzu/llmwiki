@@ -168,8 +168,64 @@ def create_app(
     return app
 
 
+#: 本番昇格時に必須となる環境変数 (R2-C-1)。
+#:
+#: ``FL_ENV=production`` 起動時に 1 つでも未設定なら ``RuntimeError`` で
+#: 起動を拒否する (Cookie 平文網路漏洩 / cursor cross-worker 422 /
+#: TOTP secret 同マシン他プロセス復号 のリスクを未然に止める)。
+_PRODUCTION_REQUIRED_ENVS: tuple[tuple[str, str], ...] = (
+    # (env name, 期待値の説明)
+    ("FL_COOKIE_SECURE", "1 / true / yes / on (Cookie secure 属性を有効化)"),
+    ("FL_REQUIRE_CURSOR_SECRET", "1 / true / yes / on (cursor secret の必須化)"),
+    ("FL_CURSOR_SECRET", "32+ 桁の HMAC 鍵 (cursor 署名)"),
+    ("FL_DPAPI_ENTROPY", "DPAPI 追加 entropy (TOTP secret 復号防御)"),
+)
+
+#: 本番判定に用いる ``FL_ENV`` 値 (大文字小文字無視)。
+_PRODUCTION_ENV_VALUES: frozenset[str] = frozenset({"prod", "production"})
+
+
+def _is_truthy_env(name: str) -> bool:
+    """環境変数を真偽値として解釈する (本番ガード専用、constants 非依存)。"""
+    raw = os.environ.get(name)
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _require_production_envs() -> None:
+    """``FL_ENV=production`` 時に必須環境変数の充足を検証する (R2-C-1)。
+
+    Raises:
+        RuntimeError: 必須環境変数が 1 つでも未設定 / 偽値の場合。
+            欠落キーを ``message`` に列挙し運用者の修正を支援する。
+    """
+    missing: list[str] = []
+    for name, expectation in _PRODUCTION_REQUIRED_ENVS:
+        if name in {"FL_COOKIE_SECURE", "FL_REQUIRE_CURSOR_SECRET"}:
+            ok = _is_truthy_env(name)
+        else:
+            ok = bool(os.environ.get(name))
+        if not ok:
+            missing.append(f"{name} ({expectation})")
+    if missing:
+        details = "; ".join(missing)
+        raise RuntimeError(
+            "FL_ENV=production requires the following environment variables: "
+            f"{details}"
+        )
+
+
 def create_default_app() -> FastAPI:
-    """環境変数 ``FL_CONFIG_PATH`` (or ``FL_DB_PATH``) を読み込んで起動する。"""
+    """環境変数 ``FL_CONFIG_PATH`` (or ``FL_DB_PATH``) を読み込んで起動する。
+
+    Raises:
+        RuntimeError: ``FL_ENV=production`` で必須環境変数が未設定の場合
+            (R2-C-1 本番昇格ガード)。
+    """
+    env_name = os.environ.get("FL_ENV", "").strip().lower()
+    if env_name in _PRODUCTION_ENV_VALUES:
+        _require_production_envs()
     cfg_env = os.environ.get("FL_CONFIG_PATH")
     if cfg_env:
         cfg = load_config(Path(cfg_env))

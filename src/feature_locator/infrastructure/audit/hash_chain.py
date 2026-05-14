@@ -203,6 +203,7 @@ def verify_chain(
     *,
     from_audit_id: int | None = None,
     expected_prev_hash: str | None = None,
+    allow_anchor_accept: bool = False,
 ) -> ChainVerificationResult:
     """``audit_log`` チェーン全体の整合性を検証する。
 
@@ -212,14 +213,19 @@ def verify_chain(
         expected_prev_hash: 起点行で期待される ``prev_hash`` (anchor)。
             ``from_audit_id`` 指定時に外部 anchor から提供することで、
             起点直前の改ざんも検知可能になる (Major-T16-4)。
+        allow_anchor_accept: True の場合のみ、``from_audit_id`` 指定 +
+            ``expected_prev_hash=None`` で「起点行の prev_hash を anchor として受け入れる」
+            後方互換挙動を許可する (R2-M-4)。デフォルト False (NFR-S-13 厳格化)。
+            ``from_audit_id=None`` (全件検証) の場合は、起点行が genesis であることを
+            前提に anchor accept は常に許可される (genesis は固定値のため改ざん検知に影響なし)。
 
     Returns:
         ``ChainVerificationResult``。
 
     Notes:
-        - ``from_audit_id`` 指定時かつ ``expected_prev_hash=None`` の場合は、
-          後方互換のため起点行の ``prev_hash`` を anchor として受け入れる
-          (途中再開対応、ADR-013)。
+        - ``from_audit_id`` 指定時に ``expected_prev_hash=None`` かつ
+          ``allow_anchor_accept=False`` の場合は ``ok=False`` を返し、
+          途中再開検証時の anchor 漏れによる改ざんすり抜けを防ぐ (R2-M-4)。
         - 1 件目で不一致 → ``first_broken_audit_id`` に該当 ID を格納し ``ok=False``。
     """
     checked = 0
@@ -227,7 +233,17 @@ def verify_chain(
     for row in gateway.iter_audit_rows(from_id=from_audit_id):
         # 起点行の prev_hash 期待値
         if prev_hash is None:
-            prev_hash = row.prev_hash  # anchor accept (後方互換)
+            if from_audit_id is not None and not allow_anchor_accept:
+                return ChainVerificationResult(
+                    ok=False,
+                    checked_rows=checked,
+                    first_broken_audit_id=row.audit_id,
+                    error_message=(
+                        "from_audit_id requires expected_prev_hash "
+                        "(or pass allow_anchor_accept=True to use row.prev_hash)"
+                    ),
+                )
+            prev_hash = row.prev_hash  # anchor accept (genesis 起点 or 明示許可時)
         if row.prev_hash != prev_hash:
             return ChainVerificationResult(
                 ok=False,

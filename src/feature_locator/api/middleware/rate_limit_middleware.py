@@ -26,6 +26,20 @@ _ANON_SESSION_KEY: str = "none"
 #: カンマ区切り。空なら ``request.client.host`` を使う既定動作を維持する。
 _TRUSTED_PROXIES_ENV: str = "FL_TRUSTED_PROXIES"
 
+#: rate limit を skip するパス (R2-M-6)。
+#:
+#: 監視 / ヘルスチェック由来のリクエストでバケットが枯渇しないようにする。
+#: 完全一致または ``prefix + "/"`` の前方一致 (例: ``/static/app.css``) で判定。
+_RATE_LIMIT_SKIP_PATHS: tuple[str, ...] = ("/health", "/static")
+
+
+def _should_skip(path: str) -> bool:
+    """``path`` が rate limit skip 対象かを判定する (R2-M-6)。"""
+    for skip in _RATE_LIMIT_SKIP_PATHS:
+        if path == skip or path.startswith(skip + "/"):
+            return True
+    return False
+
 
 def _trusted_proxies() -> frozenset[str]:
     """``FL_TRUSTED_PROXIES`` を解釈する (起動時 1 回ではなく request 単位の get)。"""
@@ -65,6 +79,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         """rate limit を判定。"""
+        # ヘルスチェック / 静的アセットは rate limit 対象外 (R2-M-6 / NFR-O-05)。
+        if _should_skip(request.url.path):
+            return await call_next(request)
+
         container = getattr(request.app.state, "container", None)
         if container is None:
             return await call_next(request)

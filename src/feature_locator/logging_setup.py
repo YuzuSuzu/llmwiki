@@ -40,8 +40,12 @@ LOG_RETENTION_DAYS: int = int(
 _HASH_PREFIX_LEN: int = 8
 
 #: マスキング対象の ``extra`` キー。NFR-S-14 / NFR-S-20 関連。
+#:
+#: R2-M-5 で SID / セッション / 認証系を追加。``auth_middleware`` などが
+#: ``extra={"session_id": ...}`` で書き出す経路を捕捉する。
 _SENSITIVE_KEYS: frozenset[str] = frozenset(
     {
+        # T16 Phase 9c (NFR-S-14 / NFR-S-20)
         "path",
         "src",
         "dst",
@@ -53,12 +57,46 @@ _SENSITIVE_KEYS: frozenset[str] = frozenset(
         "feature_name",
         "canonical_name",
         "query",
+        # R2-M-5 追加 (セッション / アイデンティティ)
+        "session_id",
+        "sid",
+        "user_sid",
+        "username",
+        "user_id",
+        "email",
+        "csrf_token",
+        "bearer_token",
+        "token",
+        "password",
+        "totp_code",
+        "totp_secret",
     }
 )
 
 #: 絶対パス検出 regex。Windows ドライブ / UNC 双方を対象。
 _ABS_PATH_PATTERN: re.Pattern[str] = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"']*)|(?:\\\\[^\s\"']+)"
+)
+
+#: Windows SID 検出 regex (R2-M-5)。
+#:
+#: 形式: ``S-1-5-21-<domain>-<rid>`` 等。``S-1-<authority>-...`` で
+#: 最低 4 セグメント (false positive 抑制) を要求する。
+_SID_PATTERN: re.Pattern[str] = re.compile(
+    r"S-1-\d+(?:-\d+){3,}"
+)
+
+#: メールアドレス検出 regex (R2-M-5)。RFC 5322 を簡略化。
+_EMAIL_PATTERN: re.Pattern[str] = re.compile(
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+)
+
+#: JWT / Bearer トークン風文字列 (R2-M-5)。
+#:
+#: ``base64url`` charset 40 文字以上の連続を hash 置換する。
+#: false positive 抑制のため、前後の境界に word 境界を要求する。
+_JWT_TOKEN_PATTERN: re.Pattern[str] = re.compile(
+    r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])"
 )
 
 #: 機能名らしき部分文字列 (NFR-S-20)。トークン末尾の代表サフィックス。
@@ -88,11 +126,24 @@ def _hash_value(value: str) -> str:
 
 
 def _mask_path_in_message(message: str) -> str:
-    """message 中の絶対パス / 機能名を hash 置換する。"""
+    """message 中の絶対パス / 機能名 / SID / email / トークンを hash 置換する。
+
+    R2-M-5 で SID / email / JWT 風トークンを追加。order は false positive
+    を抑制するため「具体的 → 汎用」の順:
+
+        1. 絶対パス (Windows ドライブ / UNC)
+        2. 機能名 (日本語 + サフィックス)
+        3. Windows SID (``S-1-...`` 最低 4 セグメント)
+        4. email (``user@domain.tld``)
+        5. JWT 風長トークン (40 文字以上、word 境界)
+    """
     if not message:
         return message
     masked = _ABS_PATH_PATTERN.sub(lambda m: _hash_value(m.group(0)), message)
     masked = _FEATURE_NAME_PATTERN.sub(lambda m: _hash_value(m.group(0)), masked)
+    masked = _SID_PATTERN.sub(lambda m: _hash_value(m.group(0)), masked)
+    masked = _EMAIL_PATTERN.sub(lambda m: _hash_value(m.group(0)), masked)
+    masked = _JWT_TOKEN_PATTERN.sub(lambda m: _hash_value(m.group(0)), masked)
     return masked
 
 

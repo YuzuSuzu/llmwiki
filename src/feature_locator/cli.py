@@ -103,6 +103,66 @@ def ask(question: str = typer.Argument(...)) -> None:
 
 
 # -----------------------------------------------------------------------------
+# DB マイグレーション (Alembic)
+# -----------------------------------------------------------------------------
+@app.command("db-upgrade")
+def db_upgrade(
+    revision: str = typer.Argument("head", help="マイグレーション先リビジョン"),
+) -> None:
+    """Alembic で DB スキーマを最新化する (state/index.db を作成・更新)。"""
+    import logging
+    import subprocess  # noqa: S404  -- alembic CLI 呼出のみ、内部入力なし
+
+    logger = logging.getLogger(__name__)
+    logger.info("Running alembic upgrade %s", revision)
+    result = subprocess.run(  # noqa: S603,S607
+        ["alembic", "upgrade", revision],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        logger.error("alembic upgrade failed: %s", result.stderr)
+        raise typer.Exit(code=result.returncode)
+    typer.echo(result.stdout)
+
+
+@app.command("db-downgrade")
+def db_downgrade(
+    revision: str = typer.Argument("-1", help="ダウングレード先リビジョン"),
+) -> None:
+    """Alembic で DB スキーマを 1 つ戻す (検証用)。"""
+    import logging
+    import subprocess  # noqa: S404
+
+    logger = logging.getLogger(__name__)
+    logger.info("Running alembic downgrade %s", revision)
+    result = subprocess.run(  # noqa: S603,S607
+        ["alembic", "downgrade", revision],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        logger.error("alembic downgrade failed: %s", result.stderr)
+        raise typer.Exit(code=result.returncode)
+    typer.echo(result.stdout)
+
+
+@app.command("db-current")
+def db_current() -> None:
+    """現在の DB リビジョンを表示する。"""
+    import subprocess  # noqa: S404
+
+    result = subprocess.run(  # noqa: S603,S607
+        ["alembic", "current"], check=False, capture_output=True, text=True
+    )
+    typer.echo(result.stdout)
+    if result.returncode != 0:
+        raise typer.Exit(code=result.returncode)
+
+
+# -----------------------------------------------------------------------------
 # 管理系
 # -----------------------------------------------------------------------------
 @app.command("user-add")

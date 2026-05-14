@@ -3,6 +3,7 @@
 3 ポート (ADR-014): StorageBackend / SearchEngine / LLMAdapter
 3 テスト用 (ADR-017): Clock / RandomSource / FileSystem
 補助 (T08 Phase 2): Converter (Markdown 変換)
+補助 (T09 Phase 3): FeatureExtractor / FileClassifier (機能抽出 + 分類器)
 補助 (T15 Phase 9b): AclProvider / SidReuseDetector (NTFS ACL 抽象境界)
 """
 
@@ -12,11 +13,15 @@ from feature_locator.domain.ports.converter import (
     ConversionErrorKind,
     ConversionResult,
 )
+from feature_locator.domain.ports.feature_extractor import FeatureExtractor
+from feature_locator.domain.ports.file_classifier import FileClassifier
 
 __all__ = [
     "AclProvider",
     "Converter",
     "ConversionErrorKind",
     "ConversionResult",
+    "FeatureExtractor",
+    "FileClassifier",
     "SidReuseDetector",
 ]

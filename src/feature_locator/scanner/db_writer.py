@@ -78,6 +78,57 @@ def make_conversion_update(
     )
 
 
+# ---------------------------------------------------------------------------
+# T09 Phase 3 機能抽出向け追記 (既存 API は変更しない)
+# ---------------------------------------------------------------------------
+
+
+def fetch_pending_extraction(engine: Engine) -> list[files_repo.FileRecord]:
+    """機能抽出待ちファイル列 (body NULL の success) を返す。
+
+    T09 Phase 3: ExtractorService が ``application`` 層から直接 ``db.raw``
+    を import できないため、scanner 経由のヘルパとして提供する。
+    """
+    return files_repo.get_files_pending_extraction(engine)
+
+
+def persist_classification(
+    engine: Engine,
+    file_id: int,
+    *,
+    category: str | None,
+    classifier_version: int = 1,
+) -> int:
+    """``files.classifier_category`` のみ更新する (T09 Phase 3)。"""
+    return files_repo.bulk_update_file_body(
+        engine,
+        [
+            files_repo.FileBodyUpdate(
+                file_id=file_id,
+                body="",
+                classifier_category=category,
+                classifier_version=classifier_version,
+            )
+        ],
+    )
+
+
+def make_body_update(
+    file_id: int,
+    *,
+    body: str,
+    classifier_category: str | None,
+    classifier_version: int = 1,
+) -> files_repo.FileBodyUpdate:
+    """``FileBodyUpdate`` のファクトリ (application 層が raw を触らないため)。"""
+    return files_repo.FileBodyUpdate(
+        file_id=file_id,
+        body=body,
+        classifier_category=classifier_category,
+        classifier_version=classifier_version,
+    )
+
+
 def _to_upserts(diff: ScanDiff) -> list[files_repo.FileUpsert]:
     """``ScanDiff`` から ``files`` 上書き対象を抽出する。"""
     out: list[files_repo.FileUpsert] = []

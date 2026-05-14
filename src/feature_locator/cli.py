@@ -97,14 +97,62 @@ def convert(config: Path = typer.Option(..., "--config", "-c")) -> None:
 
 @app.command("index")
 def index(config: Path = typer.Option(..., "--config", "-c")) -> None:
-    """FTS5 への登録/更新を行う。"""
-    raise NotImplementedError("CLI: index は Phase 3 (T09) で実装する")
+    """FTS5 整合性検査 (raw_fts ↔ files.body) を実行する (T09 Phase 3)。
+
+    本コマンドは raw_fts のリビルドはしない (DDL トリガで自動同期される)。
+    ``files.body`` と ``raw_fts`` の行数を突合し、不一致なら警告を出す。
+    """
+    import json
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    from feature_locator.application.extractor_service import ExtractorService
+
+    cfg_path = Path(config).resolve()
+    logger.info("index starting", extra={"config": str(cfg_path)})
+    service = ExtractorService.from_config_path(cfg_path)
+    stats = service.verify_fts_consistency()
+    if stats["delta"] != 0:
+        logger.warning(
+            "index: raw_fts mismatch",
+            extra={
+                "files_with_body": stats["files_with_body"],
+                "raw_fts_rows": stats["raw_fts_rows"],
+                "delta": stats["delta"],
+            },
+        )
+    typer.echo(json.dumps(stats, ensure_ascii=False))
 
 
 @app.command("extract")
 def extract(config: Path = typer.Option(..., "--config", "-c")) -> None:
-    """機能抽出 (features / feature_mentions) を実行する。"""
-    raise NotImplementedError("CLI: extract は Phase 3 (T09) で実装する")
+    """機能抽出 (features / feature_mentions) を実行する (T09 Phase 3)。"""
+    import json
+    import logging
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    from feature_locator.application.extractor_service import ExtractorService
+
+    cfg_path = Path(config).resolve()
+    logger.info("extract starting", extra={"config": str(cfg_path)})
+    service = ExtractorService.from_config_path(cfg_path)
+    report = service.run_once()
+    typer.echo(
+        json.dumps(
+            {
+                "run_id": report.run_id,
+                "files_processed": report.files_processed,
+                "features_added": report.features_added,
+                "mentions_added": report.mentions_added,
+                "errors": len(report.errors),
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("similarity")

@@ -26,6 +26,9 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypedDict
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
@@ -46,6 +49,13 @@ BYTES_PER_MB: int = 1024 * 1024
 MANIFEST_FILENAME: str = "manifest.jsonl"
 
 
+class ConverterErrorEntry(TypedDict):
+    """``ConverterReport.errors`` の 1 要素の型 (Minor-5 対応)。"""
+
+    file_id: str
+    error_kind: str
+
+
 @dataclass
 class ConverterReport:
     """1 回の変換 run の集計レポート。"""
@@ -54,7 +64,7 @@ class ConverterReport:
     converted: int = 0
     skipped: int = 0
     failed: int = 0
-    errors: list[dict[str, str]] = field(default_factory=list)
+    errors: list[ConverterErrorEntry] = field(default_factory=list)
     output_dir: str = ""
 
     def summary(self) -> str:
@@ -307,7 +317,10 @@ class ConverterService:
                     status="failed",
                     error=f"unexpected:{type(exc).__name__}",
                 )
-            except OSError as persist_exc:
+            # Major-2: ``_persist_result`` 内部は SQLAlchemy 経由のため
+            # ``SQLAlchemyError`` を捕捉対象に含めないと run_once 全体が
+            # 落ちる (NFR-R-01 違反)。manifest 書き込み失敗の ``OSError`` も同様。
+            except (OSError, SQLAlchemyError) as persist_exc:
                 logger.warning(
                     "convert: persist failure also failed",
                     extra={"file_id": file_id, "error": type(persist_exc).__name__},

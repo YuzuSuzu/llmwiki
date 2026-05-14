@@ -2,7 +2,13 @@
 
 ``.md`` / ``.txt`` / ``.csv`` を読み込み、エンコーディングを判定して
 UTF-8 (改行 LF) で書き出すシンプルな実装。chardet 等の外部依存は使わず、
-UTF-8 → cp932 → UTF-16 → UTF-8 replace の順で試行する。
+以下の順で decode を試行する:
+
+1. UTF-16 LE/BE BOM 検出 (最優先、``\\xff\\xfe`` を cp932 に消費させない)
+2. ``utf-8-sig`` (UTF-8 BOM 付き)
+3. ``utf-8``
+4. ``cp932``
+5. ``utf-8`` + ``errors='replace'`` (lossy decode、バイナリ混入時の安全弁)
 
 参照: 02_functional_design.md v0.4 §4.7
 """
@@ -38,8 +44,12 @@ _OUTPUT_NEWLINE: str = "\n"
 def _decode_with_fallback(data: bytes) -> str:
     """バイト列を最も成功確率の高いエンコーディングで decode する。
 
-    BOM 検出を最優先 (UTF-16 LE/BE BOM の誤検出を防ぐため、cp932 より先に
-    判定する)。BOM 無しなら UTF-8 → cp932 → UTF-8 replace の順で試行する。
+    試行順序 (モジュール docstring と一致):
+    1. UTF-16 LE/BE BOM 検出 (BOM ありなら ``utf-16`` で decode)。
+    2. ``utf-8-sig`` (UTF-8 BOM 付きを剥離して decode)。
+    3. ``utf-8``。
+    4. ``cp932`` (Windows 日本語コードページ)。
+    5. ``utf-8`` + ``errors='replace'`` (lossy decode、バイナリ混入対応)。
 
     Args:
         data: 原本のバイト列。

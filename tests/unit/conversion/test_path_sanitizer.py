@@ -103,3 +103,22 @@ def test_consecutive_separators_collapsed() -> None:
     result = sanitize_to_md_filename(src)
     # 連続 _ が圧縮されている
     assert "__" not in result
+
+
+def test_digit_prefix_not_treated_as_drive() -> None:
+    """Major-4: ``1:foo`` のような数字接頭辞は drive と認識しないこと。"""
+    src = "1:foo/bar.txt"
+    result = sanitize_to_md_filename(src)
+    # drive 扱いなら ``local_1_foo_bar`` になるが、数字は drive ではないので
+    # ``local_`` プレフィクスは付かず、``:`` のみ ``_`` に置換される。
+    assert not result.startswith("local_1_")
+    # ``:`` は禁止文字なので ``_`` に置換され、``1`` 単独セグメントが残る。
+    assert "1" in result
+    assert result.endswith(".md")
+
+
+def test_drive_letter_lowercase_only_for_alpha() -> None:
+    """英字 drive のみ ``local_`` プレフィクスが付く。"""
+    src = r"D:\dir\f.txt"
+    result = sanitize_to_md_filename(src)
+    assert result.startswith("local_d_")

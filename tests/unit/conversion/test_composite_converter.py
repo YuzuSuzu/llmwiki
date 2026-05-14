@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from feature_locator.domain.ports.converter import (
     ConversionErrorKind,
     ConversionResult,
@@ -72,3 +74,20 @@ def test_register_appends_dynamically(tmp_path: Path) -> None:
 def test_supports_returns_false_for_unknown() -> None:
     composite = CompositeConverter([_StubConverter({".md"})])
     assert composite.supports(".zzz") is False
+
+
+def test_register_rejects_non_converter() -> None:
+    """Major-3: Protocol 不満な値は ``TypeError`` で早期検知すること。"""
+    composite = CompositeConverter()
+
+    class _Broken:
+        """``supports`` のみ持ち ``convert`` を欠く不正実装。"""
+
+        def supports(self, extension: str) -> bool:  # noqa: D401
+            return True
+
+    with pytest.raises(TypeError):
+        composite.register(_Broken())  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        composite.register(object())  # type: ignore[arg-type]

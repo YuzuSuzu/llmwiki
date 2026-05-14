@@ -339,3 +339,16 @@ def test_config_default_conversion_output_root(tmp_path: Path) -> None:
     assert default.conversion.max_file_mb == 100
     assert default.conversion.on_error == "record_and_skip"
     assert default.conversion.output_root == "state/raw/converted"
+
+
+def test_coerce_conversion_rejects_non_positive_max_file_mb() -> None:
+    """Major-5: ``max_file_mb`` が 0 / 負値の YAML は ValueError で fail-fast。"""
+    from feature_locator.config import _coerce_conversion
+
+    with pytest.raises(ValueError, match="max_file_mb must be > 0"):
+        _coerce_conversion({"max_file_mb": 0})
+    with pytest.raises(ValueError, match="max_file_mb must be > 0"):
+        _coerce_conversion({"max_file_mb": -1})
+    # 正の値は通る
+    cfg = _coerce_conversion({"max_file_mb": 50})
+    assert cfg.max_file_mb == 50

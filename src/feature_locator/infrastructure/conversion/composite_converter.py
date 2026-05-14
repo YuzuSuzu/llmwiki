@@ -37,7 +37,27 @@ class CompositeConverter:
         self._converters: list[Converter] = list(converters or [])
 
     def register(self, converter: Converter) -> None:
-        """``Converter`` を末尾に追加する。"""
+        """``Converter`` を末尾に追加する。
+
+        Args:
+            converter: ``supports`` / ``convert`` を実装するオブジェクト。
+
+        Raises:
+            TypeError: ``Converter`` Protocol を満たさない (``supports`` または
+                ``convert`` の callable メソッドが欠落している) 場合。
+
+        Notes:
+            ``@runtime_checkable`` Protocol は属性存在しか確認しないため、
+            ここで明示的な ``callable`` チェックを追加して Liskov 違反を早期検知する
+            (Major-3 対応)。
+        """
+        if not callable(getattr(converter, "supports", None)) or not callable(
+            getattr(converter, "convert", None)
+        ):
+            raise TypeError(
+                f"converter must satisfy Converter protocol "
+                f"(supports/convert callables required), got {type(converter).__name__}"
+            )
         self._converters.append(converter)
 
     def _find(self, extension: str) -> Converter | None:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import string
 import unicodedata
 from pathlib import Path
 
@@ -35,6 +36,9 @@ _FORBIDDEN_CHARS: re.Pattern[str] = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 #: 連続する区切り文字を 1 つに圧縮するためのパターン。
 _MULTI_UNDERSCORE: re.Pattern[str] = re.compile(r"_+")
+
+#: ドライブレターとして許容する文字集合 (英字のみ、Windows 仕様準拠)。
+_DRIVE_LETTERS: frozenset[str] = frozenset(string.ascii_letters)
 
 
 def _normalize_unicode(text: str) -> str:
@@ -51,8 +55,13 @@ def _strip_drive(text: str) -> str:
     """先頭の ``C:`` のような drive を ``c`` に正規化する。
 
     例: ``C:\\work\\foo`` → ``c_work_foo``。
+
+    Notes:
+        先頭 1 文字が英字 (Windows 仕様準拠) かつ 2 文字目が ``:`` のときのみ
+        drive 扱いとする。``"1:foo"`` 等の不正入力を drive として誤認しない
+        (Major-4 対応)。
     """
-    if len(text) >= 2 and text[1] == ":":
+    if len(text) >= 2 and text[1] == ":" and text[0] in _DRIVE_LETTERS:
         return text[0].lower() + "_" + text[2:].lstrip("\\/")
     return text
 
@@ -95,7 +104,11 @@ def sanitize_to_md_filename(source_path: str) -> str:
         # ローカルでドライブ無しのケースには ``local_`` プレフィクスは不要
         if normalized[:1] in ("\\", "/"):
             base = "local_" + base.lstrip("\\/")
-        elif len(normalized) >= 2 and normalized[1] == ":":
+        elif (
+            len(normalized) >= 2
+            and normalized[1] == ":"
+            and normalized[0] in _DRIVE_LETTERS
+        ):
             base = "local_" + base
 
     # パス区切り → ``_``
@@ -132,9 +145,12 @@ def compute_output_path(source_path: str, raw_root: Path) -> Path:
     Args:
         source_path: 変換元の絶対パス。
         raw_root: 出力ルート (例: ``state/raw/converted``)。
+            型は ``Path`` を想定するが、後方互換で ``str`` も受理する。
 
     Returns:
         ``raw_root / <sanitized>.md``。
     """
     filename = sanitize_to_md_filename(source_path)
+    # ``raw_root`` は ``Path`` を想定するが、呼出元由来の str も許容するため
+    # ``Path()`` で正規化する (Minor-4 対応: 重複ラップではなく型ガードとして残す)。
     return Path(raw_root) / filename

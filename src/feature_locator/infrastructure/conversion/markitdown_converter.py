@@ -48,7 +48,15 @@ def _load_markitdown_cls() -> type[Any] | None:
 
 
 class MarkitdownConverter:
-    """``markitdown`` を呼び出す Converter 実装。"""
+    """``markitdown`` を呼び出す Converter 実装。
+
+    Notes:
+        ``__init__`` ではクラス参照のみを解決する (``is_available`` を一定時間で
+        判定可能にするため)。実インスタンス ``MarkItDown()`` の生成は
+        ``_get_instance`` で最初の ``convert()`` 呼出時まで遅延する。
+        markitdown 内部の重い初期化 (PDF/Office パーサのロード) はこの遅延で
+        skip 可能。
+    """
 
     def __init__(self) -> None:
         """初期化時に markitdown のロード可否を確定させる。"""
@@ -61,7 +69,12 @@ class MarkitdownConverter:
         return self._cls is not None
 
     def _get_instance(self) -> Any:
-        """``MarkItDown`` インスタンスを lazy 生成する。"""
+        """``MarkItDown`` インスタンスを lazy 生成する。
+
+        Returns:
+            ``MarkItDown`` インスタンス。``self._cls`` が ``None`` (markitdown
+            未インストール) の場合は ``None``。
+        """
         if self._instance is None and self._cls is not None:
             self._instance = self._cls()
         return self._instance

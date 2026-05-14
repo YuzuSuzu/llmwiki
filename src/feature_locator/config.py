@@ -174,7 +174,12 @@ _VALID_ON_ERROR: frozenset[str] = frozenset({"record_and_skip", "abort"})
 
 
 def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
-    """``conversion`` セクションを変換する (省略可)。"""
+    """``conversion`` セクションを変換する (省略可)。
+
+    Raises:
+        ValueError: ``max_file_mb`` が 0 以下、または ``on_error`` が
+            ``_VALID_ON_ERROR`` 以外の値の場合 (起動時 fail-fast)。
+    """
     if raw is None:
         return ConversionConfig()
     if not isinstance(raw, dict):
@@ -187,9 +192,16 @@ def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
             f"got {on_error!r}"
         )
 
+    # Major-5: max_file_mb は 0 以下を弾く (全件 too_large による誤運用防止)。
+    max_file_mb = int(raw.get("max_file_mb", DEFAULT_CONVERSION_MAX_FILE_MB))
+    if max_file_mb <= 0:
+        raise ValueError(
+            f"config.conversion.max_file_mb must be > 0, got {max_file_mb}"
+        )
+
     return ConversionConfig(
         use_markitdown=bool(raw.get("use_markitdown", True)),
-        max_file_mb=int(raw.get("max_file_mb", DEFAULT_CONVERSION_MAX_FILE_MB)),
+        max_file_mb=max_file_mb,
         on_error=on_error,
         output_root=str(raw.get("output_root", DEFAULT_CONVERSION_OUTPUT_ROOT)),
     )

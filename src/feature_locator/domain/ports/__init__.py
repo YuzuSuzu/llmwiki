@@ -3,8 +3,10 @@
 3 ポート (ADR-014): StorageBackend / SearchEngine / LLMAdapter
 3 テスト用 (ADR-017): Clock / RandomSource / FileSystem
 補助 (T08 Phase 2): Converter (Markdown 変換)
+補助 (T15 Phase 9b): AclProvider / SidReuseDetector (NTFS ACL 抽象境界)
 """
 
+from feature_locator.domain.ports.acl_provider import AclProvider, SidReuseDetector
 from feature_locator.domain.ports.converter import (
     Converter,
     ConversionErrorKind,
@@ -12,7 +14,9 @@ from feature_locator.domain.ports.converter import (
 )
 
 __all__ = [
+    "AclProvider",
     "Converter",
     "ConversionErrorKind",
     "ConversionResult",
+    "SidReuseDetector",
 ]

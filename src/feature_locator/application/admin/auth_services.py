@@ -21,6 +21,7 @@ from feature_locator.auth.db_gateways import (
     SqlAlchemySessionsGateway,
     SqlAlchemyUsersGateway,
 )
+from feature_locator.auth.totp_secret_storage import TotpSecretStorage
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.domain.ports.clock import Clock
 from feature_locator.domain.ports.password_hasher import PasswordHasher
@@ -31,8 +32,26 @@ from feature_locator.domain.services.auth_service import (
     Sha256SessionTokenGenerator,
 )
 from feature_locator.domain.services.totp_service import TotpService
+from feature_locator.infrastructure.credential.dpapi_provider import (
+    CredentialProvider,
+    DpapiCredentialProvider,
+    FakeCredentialProvider,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _default_totp_secret_storage() -> TotpSecretStorage:
+    """環境に応じた既定 ``TotpSecretStorage`` (NFR-S-23, AUD-C-1)。"""
+    provider: CredentialProvider
+    try:
+        provider = DpapiCredentialProvider()
+    except RuntimeError:
+        logger.info(
+            "Auth TOTP storage: pywin32 unavailable, using FakeCredentialProvider"
+        )
+        provider = FakeCredentialProvider()
+    return TotpSecretStorage(provider, scope="machine")
 
 
 class _UtcClock:
@@ -78,6 +97,7 @@ def build_auth_services(
     token_generator: SessionTokenGenerator | None = None,
     totp_service: TotpService | None = None,
     clock: Clock | None = None,
+    totp_secret_storage: TotpSecretStorage | None = None,
 ) -> AuthServices:
     """既存 ``Engine`` から ``AuthServices`` を構築する。
 
@@ -87,6 +107,11 @@ def build_auth_services(
         token_generator: 同上。既定は ``Sha256SessionTokenGenerator``。
         totp_service: 同上。
         clock: 同上。既定は ``_UtcClock``。
+        totp_secret_storage: DB 保存値の DPAPI unwrap に用いる Storage。
+            ``None`` の場合は本番環境では DPAPI、Linux CI / pywin32 不在では
+            Fake を自動選択する (AUD-C-1)。明示的に ``None`` を渡しても
+            自動選択が走るが、テストで unwrap 無効化したい場合は
+            ``SqlAlchemyUsersGateway`` を直接構築すること。
 
     Returns:
         構築済 ``AuthServices``。
@@ -95,8 +120,9 @@ def build_auth_services(
     tokens = token_generator or Sha256SessionTokenGenerator()
     totp = totp_service or TotpService()
     real_clock: Clock = clock or _UtcClock()
+    real_storage = totp_secret_storage or _default_totp_secret_storage()
 
-    users_gw = SqlAlchemyUsersGateway(engine)
+    users_gw = SqlAlchemyUsersGateway(engine, totp_storage=real_storage)
     sessions_gw = SqlAlchemySessionsGateway(engine)
     auth = AuthenticationService(
         users=users_gw,
@@ -139,7 +165,18 @@ def verify_user_totp_code(
     Returns:
         正しければ True。secret 未登録 / 検証失敗 / 形式不正は False。
     """
-    secret = SqlAlchemyUsersGateway(services.engine).get_totp_secret(user_id)
+    # AUD-C-1: DPAPI unwrap した平文 Base32 を渡す。AuthServices が
+    # 既に保持する users gateway を再利用すれば totp_storage 結線も維持される。
+    try:
+        # AuthenticationService が保持している users gateway を取り出す。
+        users_gw = services.authentication._users
+        secret = users_gw.get_totp_secret(user_id)
+    except (RuntimeError, ValueError) as exc:
+        logger.warning(
+            "verify_user_totp_code: totp unwrap failed",
+            extra={"user_id": user_id, "error_kind": type(exc).__name__},
+        )
+        return False
     if not secret:
         return False
     try:

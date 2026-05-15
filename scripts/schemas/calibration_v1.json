@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feature-locator.local/schemas/calibration_v1.json",
+  "title": "NFR-O-05 Quality Calibration Result v1.0",
+  "description": "scripts/calibrate_quality.py が出力する state/calibration/quality_YYYYMMDD.json のスキーマ (T21 Round 1 DR M-4 対応)。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "goldset_path",
+    "timestamp_utc",
+    "total_queries",
+    "ndcg_at_20",
+    "f1",
+    "alias_recall",
+    "map_score",
+    "per_category",
+    "nfr_targets",
+    "pass_overall",
+    "ci"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "goldset_path": { "type": "string", "minLength": 1 },
+    "timestamp_utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "total_queries": { "type": "integer", "minimum": 0 },
+    "ndcg_at_20": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "f1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "alias_recall": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "map_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "per_category": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "count": { "type": "integer", "minimum": 0 },
+          "ndcg_at_20_mean": { "type": "number" }
+        }
+      }
+    },
+    "nfr_targets": {
+      "type": "object",
+      "required": ["ndcg_at_20", "f1", "alias_recall", "map"],
+      "additionalProperties": false,
+      "properties": {
+        "ndcg_at_20": { "type": "number" },
+        "f1": { "type": "number" },
+        "alias_recall": { "type": "number" },
+        "map": { "type": "number" }
+      }
+    },
+    "pass_overall": { "type": "boolean" },
+    "profile": {
+      "type": "string",
+      "enum": ["light", "medium", "heavy"]
+    },
+    "dry_run": { "type": "boolean" },
+    "search_backend": {
+      "type": "string",
+      "description": "ranking_backend (search_service / poc_in_memory) を示す文字列"
+    },
+    "ci": {
+      "type": "object",
+      "description": "Bootstrap 95% CI (point / lower / upper、リサンプル数を含む)",
+      "required": ["bootstrap_samples", "ndcg_at_20", "f1", "alias_recall", "map_score"],
+      "additionalProperties": false,
+      "properties": {
+        "bootstrap_samples": { "type": "integer", "minimum": 0 },
+        "ndcg_at_20": { "$ref": "#/$defs/ciTriple" },
+        "f1": { "$ref": "#/$defs/ciTriple" },
+        "alias_recall": { "$ref": "#/$defs/ciTriple" },
+        "map_score": { "$ref": "#/$defs/ciTriple" }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "ciTriple": {
+      "type": "object",
+      "required": ["point", "lower", "upper"],
+      "additionalProperties": false,
+      "properties": {
+        "point": { "type": "number" },
+        "lower": { "type": "number" },
+        "upper": { "type": "number" }
+      }
+    }
+  }
+}

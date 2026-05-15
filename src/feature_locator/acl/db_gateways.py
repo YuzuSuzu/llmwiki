@@ -24,6 +24,7 @@ from feature_locator.db.raw.acl_repo import (
     AclCacheRecord,
     AclInvalidationRecord,
     AclSyncStateRecord,
+    FeatureAclInsert,
     FileAclInsert,
 )
 from feature_locator.domain.models.acl import AclInvalidationItem, AclSyncRecord
@@ -35,6 +36,7 @@ __all__ = [
     "AclCacheRecord",
     "AclInvalidationRecord",
     "AclSyncStateRecord",
+    "FeatureAclInsert",
     "FileAclInsert",
     "SqlAlchemyAclGateway",
 ]
@@ -105,6 +107,43 @@ class SqlAlchemyAclGateway:
     def get_feature_acls_for_sid(self, sid: str) -> list[int]:
         """SID が allow される feature_id 列。"""
         return acl_repo.get_feature_acls_for_sid(self._engine, sid)
+
+    def upsert_feature_acl(
+        self,
+        *,
+        feature_id: int,
+        sid: str,
+        perm: str = "allow",
+        derived_from: str = "file_acl_intersection",
+    ) -> int:
+        """``feature_acls`` を 1 件 UPSERT する (BLK-1, FR-17)。"""
+        return acl_repo.upsert_feature_acl(
+            self._engine,
+            feature_id=feature_id,
+            sid=sid,
+            perm=perm,
+            derived_from=derived_from,
+        )
+
+    def bulk_upsert_feature_acls(
+        self, entries: Sequence[FeatureAclInsert]
+    ) -> int:
+        """``feature_acls`` 複数行 UPSERT (BLK-1, FR-17)。"""
+        return acl_repo.bulk_upsert_feature_acls(self._engine, entries)
+
+    def populate_feature_acls_from_intersection(self) -> int:
+        """``file_acls`` と ``feature_mentions`` の積集合から派生 populate (BLK-1)。"""
+        return acl_repo.populate_feature_acls_from_intersection(self._engine)
+
+    def count_feature_acls(self) -> int:
+        """``feature_acls`` 総件数 (idempotency 判定用)。"""
+        return acl_repo.count_feature_acls(self._engine)
+
+    def get_feature_ids_for_file_ids(
+        self, file_ids: Iterable[int]
+    ) -> list[int]:
+        """指定 ``file_ids`` に紐づく ``feature_id`` 集合 (R1-C-1)。"""
+        return acl_repo.get_feature_ids_for_file_ids(self._engine, file_ids)
 
     def get_folder_acls_for_sid(self, sid: str) -> list[int]:
         """SID が allow される folder_id 列。"""

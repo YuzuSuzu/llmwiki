@@ -74,3 +74,8 @@ test-results/
 *.swp
 *~
 *.bak
+
+# Node / Tailwind PostCSS build (H-7, T17)
+node_modules/
+# tailwind 生成 CSS と HTMX 配布物は CI で drift 検知するためコミット対象。
+# (`tailwind.css` / `htmx.min.js` は ignore しない)

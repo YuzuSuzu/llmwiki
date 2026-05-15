@@ -258,7 +258,7 @@ Authorization: OBO <session_token>
 |---|---|---|---|
 | 一般ユーザ（read） | **60 req/min/user** | `/search-feature` `/similar-features` `/impact-analysis` `/feature-projects` `/folder-profile` `/evidence` `/wiki/*` | 429 + `Retry-After: 60` |
 | 一般ユーザ（write 系） | **30 req/min/user** | `/copy-event` `/auth/logout` | 同上 |
-| `/ask`（LLM 経由） | **10 req/min/user** | embedded モード時の Azure 呼出を制限 | 同上 |
+| `/api/v1/ask`（LLM 経由、Web UI 互換 `/ask` も同枠） | **10 req/min/user** | embedded モード時の Azure 呼出を制限 | 同上 |
 | 管理者 | **120 req/min/user** | `/admin/*` 全体 | 同上 |
 | 未認証 | **20 req/min/ip** | `/auth/login` `/auth/totp` `/health` | 同上 |
 | `/auth/login` 失敗 | **5 連続失敗で 15 分ロック** | username 単位（`users.failed_login_count`） | 401 `locked_out` |
@@ -342,7 +342,8 @@ Authorization: OBO <session_token>
 | 9 | GET | `/feature-projects` | プロジェクト横断 | session / OBO | 不要 |
 | 10 | GET | `/folder-profile` | フォルダ説明 | session / OBO | 不要 |
 | 11 | GET | `/evidence` | 根拠スニペット | session / OBO | 不要 |
-| 12 | POST | `/ask` | 自然文質問 | session / OBO | 不要 |
+| 12 | POST | `/api/v1/ask` | 自然文質問（v1 名前空間） | session / OBO | 不要 |
+| 12b | POST | `/ask` | 自然文質問（Web UI / HTMX 互換、HTML partial 返却） | session（Cookie 必須） | 不要 |
 | 13 | POST | `/copy-event` | パスコピー監査 | session | 不要 |
 | 14 | GET | `/admin/users` | ユーザ一覧 | session（管理者） | 不要 |
 | 15 | POST | `/admin/users` | ユーザ登録 | session（管理者） | **必要** |
@@ -742,10 +743,12 @@ session_id は **未確定状態**（`totp_pending=1`）でセットされ、`PO
 - **レスポンス 403**: `{"error": "access_denied"}`（AC-01.3、ファイル不可視）
 - **レスポンス 422**: `file_id` 不正
 
-### 3.12 POST /ask
+### 3.12 POST /api/v1/ask
 
-- **目的**: 自然文質問（FR-22、US-04、US-05）
+- **目的**: 自然文質問（FR-22、US-04、US-05）。v1 API 名前空間（DR Round 1 C-2 / R2-M-3）。
 - **認証**: session 必須、OBO 可
+- **CSRF**: `X-CSRF-Token` ヘッダ必須（Cookie session 経由時）。Web UI は `fl_csrf` Cookie の平文 token を HTMX 経由でヘッダに付与する（R2-C-3）。
+- **互換エンドポイント**: `POST /ask` は Web UI / HTMX 連携用に残置し、HTML partial（`partials/llm_response.html.j2`）を返す。JSON API クライアントは `/api/v1/ask` を利用すること。
 - **レート制限**: **10 req/min/user**（LLM コスト保護）
 - **リクエスト**:
 
@@ -1326,9 +1329,9 @@ paths:
           description: レート超過
         '503':
           description: ACL ストア障害
-  /ask:
+  /api/v1/ask:
     post:
-      summary: 自然文質問
+      summary: 自然文質問 (JSON API, v1)
       requestBody:
         required: true
         content:

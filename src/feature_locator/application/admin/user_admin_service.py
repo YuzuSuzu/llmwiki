@@ -25,6 +25,7 @@ from sqlalchemy.engine import Engine
 
 from feature_locator.auth import user_admin_gateway
 from feature_locator.auth.db_gateways import SqlAlchemyUsersGateway
+from feature_locator.auth.totp_secret_storage import TotpSecretStorage
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.domain.models.auth import User
 from feature_locator.domain.ports.password_hasher import PasswordHasher
@@ -33,8 +34,39 @@ from feature_locator.domain.services.auth_service import (
     Argon2PasswordHasher,
 )
 from feature_locator.domain.services.totp_service import TotpService
+from feature_locator.infrastructure.credential.dpapi_provider import (
+    CredentialProvider,
+    DpapiCredentialProvider,
+    DpapiScope,
+    FakeCredentialProvider,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _default_totp_secret_storage(
+    *, scope: DpapiScope = "machine"
+) -> TotpSecretStorage:
+    """環境に応じた既定の ``TotpSecretStorage`` を選択する (NFR-S-23, AUD-C-1)。
+
+    Windows + pywin32 が利用可能なら DPAPI を使い、それ以外
+    (Linux CI / Windows でも pywin32 不在の dev) は ``FakeCredentialProvider``
+    を用いる。Fake は本番には流用しないことが ``dpapi_provider`` 側で
+    docstring 警告済。
+
+    Returns:
+        Lazily 構築された ``TotpSecretStorage``。
+    """
+    provider: CredentialProvider
+    try:
+        provider = DpapiCredentialProvider()
+    except RuntimeError:
+        # pywin32 不在環境 (Linux CI / dev) は Fake にフォールバック
+        logger.info(
+            "TOTP secret storage: pywin32 unavailable, using FakeCredentialProvider"
+        )
+        provider = FakeCredentialProvider()
+    return TotpSecretStorage(provider, scope=scope)
 
 
 @dataclass(frozen=True)
@@ -73,6 +105,7 @@ class UserAdminService:
         password_hasher: PasswordHasher,
         totp_service: TotpService,
         sid_resolver: SidResolver | None,
+        totp_secret_storage: TotpSecretStorage | None = None,
     ) -> None:
         """初期化。
 
@@ -81,6 +114,10 @@ class UserAdminService:
             password_hasher: ``PasswordHasher`` Port 実装。
             totp_service: TOTP サービス。
             sid_resolver: SID 解決 Port (None で SID 自動解決無効)。
+            totp_secret_storage: TOTP secret を DPAPI で wrap する Storage。
+                ``None`` の場合は実行環境に応じて自動選択 (Windows + pywin32 →
+                DPAPI、それ以外 → Fake)。NFR-S-23 (DPAPI スコープ、AUD-C-1)
+                対応として、DB 保存前に必ず ``store`` を介す。
         """
         self._engine = engine
         self._hasher = password_hasher
@@ -88,6 +125,7 @@ class UserAdminService:
         self._sid_resolver = sid_resolver
         self._users = SqlAlchemyUsersGateway(engine)
         self._admin_gw = user_admin_gateway
+        self._totp_storage = totp_secret_storage or _default_totp_secret_storage()
 
     @classmethod
     def from_db_path(
@@ -97,6 +135,7 @@ class UserAdminService:
         password_hasher: PasswordHasher | None = None,
         totp_service: TotpService | None = None,
         sid_resolver: SidResolver | None = None,
+        totp_secret_storage: TotpSecretStorage | None = None,
     ) -> UserAdminService:
         """DB パスから ``UserAdminService`` を生成する (CLI 用ファクトリ)。"""
         path = str(db_path) if db_path is not None else get_default_db_path()
@@ -108,6 +147,7 @@ class UserAdminService:
             password_hasher=hasher,
             totp_service=totp,
             sid_resolver=sid_resolver,
+            totp_secret_storage=totp_secret_storage,
         )
 
     # ---------------------------------------------------------------
@@ -157,9 +197,13 @@ class UserAdminService:
         password_hash = self._hasher.hash(password)
         totp_secret: str | None = None
         provisioning_uri: str | None = None
+        stored_secret: str | None = None
         if is_admin:
             totp_secret = self._totp.generate_secret()
             provisioning_uri = self._totp.provisioning_uri(totp_secret, username)
+            # NFR-S-23 / AUD-C-1: 平文 Base32 を直接 DB に格納しない。
+            # DPAPI でラップした base64 文字列を保存する。
+            stored_secret = self._totp_storage.store(totp_secret)
 
         user_id = self._admin_gw.insert_user(
             self._engine,
@@ -167,7 +211,7 @@ class UserAdminService:
             display_name=display_name,
             sid=resolved_sid,
             password_hash=password_hash,
-            totp_secret=totp_secret,
+            totp_secret=stored_secret,
             is_admin=is_admin,
         )
         user = self._users.get_user_by_id(user_id)
@@ -235,7 +279,9 @@ class UserAdminService:
             raise LookupError(f"user not found: {username}")
         secret = self._totp.generate_secret()
         uri = self._totp.provisioning_uri(secret, username)
-        self._admin_gw.update_totp_secret(self._engine, user.user_id, secret)
+        # NFR-S-23 / AUD-C-1: DPAPI ラップ後の文字列を DB に格納する。
+        stored_secret = self._totp_storage.store(secret)
+        self._admin_gw.update_totp_secret(self._engine, user.user_id, stored_secret)
         logger.info(
             "reset_totp: rotated", extra={"user_id": user.user_id, "username": username}
         )

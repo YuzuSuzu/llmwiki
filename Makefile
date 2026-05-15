@@ -1,6 +1,12 @@
 # Feature Locator — Makefile
 # Phase 0 scaffold: install / lint / test / lint-imports / fmt の最小ターゲット
 # CC-1 (DevOps) 追加: format / type / boundary / check / test-all / db-* エイリアス
+# H-1 (T17): Windows cp932 デコード障害根絶のため PYTHONUTF8=1 を global 化。
+#            .importlinter / pyproject.toml / 日本語 docstring を含む src の
+#            読込で ``UnicodeDecodeError: 'cp932'`` が発生する回帰を抑止する。
+
+export PYTHONUTF8 := 1
+export PYTHONIOENCODING := utf-8
 
 PY      ?= python
 PIP     ?= $(PY) -m pip
@@ -14,7 +20,8 @@ ALEMBIC ?= $(PY) -m alembic
 PYTEST_NOT_SPIKE ?= -m "not spike"
 
 .PHONY: help install install-dev dev-setup lint fmt format lint-imports boundary typecheck type \
-        test test-all test-cov check db-upgrade db-current clean
+        test test-all test-cov check db-upgrade db-current clean \
+        npm-install build-css build-assets
 
 help:
 	@echo "Available targets:"
@@ -98,3 +105,15 @@ db-current:
 
 clean:
 	$(PY) -c "import shutil, pathlib; [shutil.rmtree(p, ignore_errors=True) for p in ['.pytest_cache', '.mypy_cache', '.ruff_cache', 'htmlcov', 'build', 'dist']]"
+
+# H-7 (T17): Tailwind PostCSS / HTMX 配布物 build。CDN 依存ゼロ運用のため
+# node が利用可能な環境ではコミット成果物との一致を `npm run build` で
+# 検証できる。CI ``tailwind-build`` job が同等の検証を行う。
+npm-install:
+	npm install --no-fund --no-audit
+
+build-css:
+	npm run build:css
+
+build-assets:
+	npm run build

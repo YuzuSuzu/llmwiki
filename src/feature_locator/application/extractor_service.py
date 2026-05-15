@@ -286,6 +286,23 @@ class ExtractorService:
             gw.bulk_insert_mentions(mention_inserts)
             report.mentions_added = len(mention_inserts)
 
+        # BLK-1 / FR-17: feature_acls 一次テーブルを派生 populate する。
+        # file_acls と feature_mentions が揃ったタイミングで idempotent に実行。
+        try:
+            from feature_locator.acl.db_gateways import SqlAlchemyAclGateway
+
+            acl_gw = SqlAlchemyAclGateway(engine)
+            populated = acl_gw.populate_feature_acls_from_intersection()
+            logger.info(
+                "extract: feature_acls populated",
+                extra={"run_id": run_id, "feature_acls_added": populated},
+            )
+        except Exception as exc:  # NFR-R-01 抽出本体は成功させる
+            logger.warning(
+                "feature_acls populate failed (non-fatal)",
+                extra={"run_id": run_id, "error": str(exc)[:120]},
+            )
+
         logger.info(
             "extract: done",
             extra={"run_id": run_id, "report": report.summary()},

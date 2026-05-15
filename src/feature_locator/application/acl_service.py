@@ -370,6 +370,59 @@ class AclQueryService:
             return False
         return int(file_id) in bm
 
+    async def get_visible_feature_ids(self, sid: str) -> set[int]:
+        """SID の可視 feature_id 集合を返す (R1-C-1 LLM Pre 検証用)。
+
+        実装方針 (優先順位):
+            1. ``feature_acls`` テーブル (積集合派生、FR-17) を最初に確認する。
+               明示的に登録されている場合はその集合のみを返す
+               (LLM Pre 検証で「不可視 feature が context に紛れる」攻撃を
+               検出可能にする独立データソース)。
+            2. ``feature_acls`` が空の場合は ``visible_file_ids`` → feature_mentions
+               JOIN で派生集合を作る (フォールバック)。
+            3. すべて失敗したら空集合 (Fail Closed)。
+
+        Notes:
+            ``structured_results`` 由来で feature_id を集めるとトートロジーに
+            なり Pre 検証が常に通過する (R1-C-1)。本メソッドは ACL 側の
+            独立データソースから集合を作ることを保証する。
+        """
+        if not sid:
+            raise ValueError("sid must not be empty")
+        # 1) feature_acls を直接見る (積集合派生済の独立ソース)
+        try:
+            direct = self._gw.get_feature_acls_for_sid(sid)
+            if direct:
+                return {int(fid) for fid in direct}
+        except Exception as exc:
+            logger.warning(
+                "feature_acls lookup failed in get_visible_feature_ids",
+                extra={"sid": sid, "error": str(exc)[:120]},
+            )
+        # 2) フォールバック: visible_file_ids → feature_mentions JOIN
+        try:
+            bm: BitMap = await self._orch.resolve_visible_file_ids(sid)
+        except Exception as exc:
+            logger.warning(
+                "resolve_visible_file_ids failed in get_visible_feature_ids",
+                extra={"sid": sid, "error": str(exc)[:120]},
+            )
+            return set()
+        file_ids = list(bm)
+        if not file_ids:
+            return set()
+        try:
+            return {
+                int(fid)
+                for fid in self._gw.get_feature_ids_for_file_ids(file_ids)
+            }
+        except Exception as exc:
+            logger.warning(
+                "get_visible_feature_ids derivation failed",
+                extra={"sid": sid, "error": str(exc)[:120]},
+            )
+            return set()  # Fail Closed
+
     def check_feature_access(self, sid: str, feature_id: int) -> bool:
         """機能 ACL は積集合派生 (FR-17)、直接 ``feature_acls`` を引く同期版。"""
         if not sid:

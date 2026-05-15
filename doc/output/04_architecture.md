@@ -163,6 +163,15 @@ graph LR
 - ルール再配備は管理者 PowerShell スクリプトで行い、その後再起動
 - **疎通確認を行わない理由**: 起動毎の Azure egress 発生を避けるため。記述ミスの検出は別途月次ジョブで実施
 
+#### LLM Egress 二重防御 L1 / L2（T17 H-4 追記）
+
+NFR-S-02 は **独立した 2 層** で実装する。片方が単独で外れても他方で防御が成立する:
+
+- **L1 (WFP allowlist)** — OS プロセス境界の outbound default-deny。`scripts/configure_wfp.ps1` が `feature_locator` プロセス向けの 443/tcp を Azure OpenAI tenant の FQDN + IP に限定する。Adapter をバイパスする直 HTTP 呼出 / debug ツール経由を遮断。起動時 `WfpPreflightCheck` で L1 設定の存在を検証する (上記)。
+- **L2 (AzureOpenAIAdapter URL 検証, R2-M-1)** — `infrastructure/llm/azure_openai_adapter.py` 内の `_validate_endpoint_url` で scheme=https と host allowlist (`FL_AZURE_OPENAI_ALLOWED_HOSTS`) を強制。誤設定や悪意ある設定上書きを **起動時 RuntimeError** で拒否し、L1 が無効化されていた場合の最後の砦になる。
+
+監査担当向けの確認手順、L1 / L2 単独障害時の挙動マトリクス、年次故意不一致テストは [`doc/runbooks/llm_egress_defense.md`](../runbooks/llm_egress_defense.md) に集約 (T20 監査前必読)。
+
 #### L1 Bitmap（v0.3: snapshot 機能を削除）
 
 v0.3 で snapshot 永続化は **採用しない**（機密性リスクと運用複雑化のトレードオフでリスク許容、ADR-015）:

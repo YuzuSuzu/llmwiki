@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -27,6 +28,9 @@ from starlette.requests import Request
 from feature_locator.api.deps import AppContainer
 from feature_locator.api.handlers import (
     admin as admin_handler,
+)
+from feature_locator.api.handlers import (
+    ask as ask_handler,
 )
 from feature_locator.api.handlers import (
     audit as audit_handler,
@@ -56,9 +60,20 @@ from feature_locator.application.admin.auth_services import auth_services_from_d
 from feature_locator.application.admin.user_admin_service import UserAdminService
 from feature_locator.application.audit_service import audit_services_from_db_path
 from feature_locator.application.impact_service import impact_service_from_db_path
+from feature_locator.application.llm.ask_service import (
+    AskServiceConfig,
+    AskServices,
+    build_ask_services,
+)
 from feature_locator.application.search.search_service import search_service_from_db_path
-from feature_locator.config import Config, load_config
+from feature_locator.config import Config, LlmConfig, load_config
 from feature_locator.db.connection import get_default_db_path
+from feature_locator.domain.ports.llm_adapter import LlmAdapter
+from feature_locator.infrastructure.llm import (
+    AzureOpenAIAdapter,
+    DisabledLlmAdapter,
+    NullLlmAdapter,
+)
 from feature_locator.web.templating import setup_web
 
 logger = logging.getLogger(__name__)
@@ -69,17 +84,86 @@ DEFAULT_API_TITLE: str = "Feature Locator API"
 DEFAULT_API_VERSION: str = "0.3.0"
 
 
-def _build_container(db_path: str) -> AppContainer:
+def _build_llm_adapter(llm_cfg: LlmConfig | None) -> LlmAdapter:
+    """``LlmConfig`` に従って LlmAdapter 具象を選ぶ。
+
+    - ``external``: ``NullLlmAdapter`` (サーバ側 LLM 呼出禁止、AC-05a)。
+    - ``none``: ``DisabledLlmAdapter`` (R1-M-1、``LlmMode.NONE`` 分岐を有効化)。
+    - ``embedded``: ``AzureOpenAIAdapter`` (環境変数 API キー必須)。
+
+    Notes:
+        embedded で endpoint/API キー未設定なら ``RuntimeError`` を上げ、
+        external にフォールバックする (起動を止めない fail-safe)。
+    """
+    if llm_cfg is None:
+        return NullLlmAdapter()
+    if llm_cfg.mode == "none":
+        return DisabledLlmAdapter()
+    if llm_cfg.mode != "embedded":
+        return NullLlmAdapter()
+    try:
+        return AzureOpenAIAdapter(
+            endpoint=llm_cfg.azure_endpoint,
+            deployment=llm_cfg.azure_deployment,
+            api_key_env=llm_cfg.azure_api_key_env,
+        )
+    except RuntimeError as exc:
+        logger.warning(
+            "embedded LLM init failed; falling back to external",
+            extra={"error": str(exc)[:200]},
+        )
+        return NullLlmAdapter()
+
+
+def _build_ask_services(
+    *,
+    llm_cfg: LlmConfig | None,
+    search_service: Any,
+    acl_query_service: Any,
+    audit_service: Any,
+) -> AskServices:
+    """``AskServices`` を組み立てる (T14 Phase 8)。
+
+    R1-M-2 / R1-M-7: ``llm_cfg`` が None の場合は ``AskServiceConfig()``
+    既定値をそのまま用いる (マジックナンバー / 重複保持を排除)。
+
+    H-2: ``llm_cfg.min_response_latency_sec`` を ``AskServiceConfig`` に
+    伝播させ、本番校正用 env (``FL_LLM_MIN_RESPONSE_LATENCY_SEC``) を
+    AskService.timing padding まで届ける。
+    """
+    adapter = _build_llm_adapter(llm_cfg)
+    if llm_cfg is None:
+        cfg = AskServiceConfig()
+    else:
+        cfg = AskServiceConfig(
+            timeout_sec=llm_cfg.timeout_sec,
+            max_search_context=llm_cfg.max_search_context,
+            min_latency_sec=llm_cfg.min_response_latency_sec,
+        )
+    return build_ask_services(
+        llm_adapter=adapter,
+        search_service=search_service,
+        acl_query_service=acl_query_service,
+        audit_service=audit_service,
+        config=cfg,
+    )
+
+
+def _build_container(db_path: str, llm_cfg: LlmConfig | None = None) -> AppContainer:
     """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。"""
     auth_services = auth_services_from_db_path(db_path)
     acl_services = acl_services_from_db_path(db_path)
     audit_services = audit_services_from_db_path(db_path)
     user_admin = UserAdminService.from_db_path(db_path)
-    impact = impact_service_from_db_path(
-        db_path, acl_query_service=acl_services.query_service
-    )
+    impact = impact_service_from_db_path(db_path, acl_query_service=acl_services.query_service)
     search = search_service_from_db_path(db_path)
     rate_limiter = RateLimiter()
+    ask_services = _build_ask_services(
+        llm_cfg=llm_cfg,
+        search_service=search,
+        acl_query_service=acl_services.query_service,
+        audit_service=audit_services.audit_service,
+    )
     return AppContainer(
         auth_services=auth_services,
         acl_services=acl_services,
@@ -89,6 +173,7 @@ def _build_container(db_path: str) -> AppContainer:
         search_service=search,
         rate_limiter=rate_limiter,
         db_path=db_path,
+        ask_services=ask_services,
     )
 
 
@@ -96,13 +181,9 @@ def _install_exception_handlers(app: FastAPI) -> None:
     """``ApiError`` を統一 JSON レスポンスにマップする。"""
 
     @app.exception_handler(ApiError)
-    async def _handle_api_error(
-        request: Request, exc: ApiError
-    ) -> JSONResponse:
+    async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
         """``ApiError`` 系を ``ErrorResponse`` に正規化。"""
-        body = ErrorResponse(
-            code=exc.code, message=exc.message, detail=exc.detail
-        ).model_dump()
+        body = ErrorResponse(code=exc.code, message=exc.message, detail=exc.detail).model_dump()
         logger.info(
             "api error",
             extra={
@@ -140,7 +221,8 @@ def create_app(
         else get_default_db_path()
     )
     if container is None:
-        container = _build_container(resolved_db)
+        llm_cfg = config.llm if config is not None else None
+        container = _build_container(resolved_db, llm_cfg=llm_cfg)
 
     app = FastAPI(title=title, version=version)
     app.state.container = container
@@ -160,6 +242,7 @@ def create_app(
     app.include_router(similarity_handler.router)
     app.include_router(admin_handler.router)
     app.include_router(audit_handler.router)
+    app.include_router(ask_handler.router)
 
     # T13 Phase 7: Web UI (Jinja2 templates + /static mount + web router)
     setup_web(app)
@@ -211,8 +294,48 @@ def _require_production_envs() -> None:
     if missing:
         details = "; ".join(missing)
         raise RuntimeError(
-            "FL_ENV=production requires the following environment variables: "
-            f"{details}"
+            f"FL_ENV=production requires the following environment variables: {details}"
+        )
+
+
+def _require_production_dpapi() -> None:
+    """``FL_ENV=production`` 時に DPAPI provider が利用可能なことを検証する (R2-M-2)。
+
+    pywin32 不在 / ``FakeCredentialProvider`` フォールバック中の状態で
+    本番起動した場合、TOTP secret が静的 XOR キー (``feature_locator_
+    test_dpapi_key__``) で「暗号化」されて DB に書かれてしまう。これを
+    防ぐため、本番では実 DPAPI が必須であることを起動時に強制する。
+
+    Raises:
+        RuntimeError: pywin32 不在 or ``DpapiCredentialProvider`` の初期化失敗。
+    """
+    # 遅延 import: 非 Windows / dev 起動を妨げないため。
+    from feature_locator.application.admin.user_admin_service import (
+        _default_totp_secret_storage,
+    )
+    from feature_locator.infrastructure.credential.dpapi_provider import (
+        _PYWIN32_CRYPT_AVAILABLE,
+        DpapiCredentialProvider,
+        FakeCredentialProvider,
+    )
+
+    if not _PYWIN32_CRYPT_AVAILABLE:
+        raise RuntimeError(
+            "FL_ENV=production requires pywin32 (win32crypt) to be installed; "
+            "FakeCredentialProvider would otherwise wrap TOTP secrets with a "
+            "static XOR key. Install pywin32 and retry."
+        )
+    storage = _default_totp_secret_storage()
+    provider = getattr(storage, "_provider", None)
+    if isinstance(provider, FakeCredentialProvider):
+        raise RuntimeError(
+            "FL_ENV=production refuses FakeCredentialProvider; "
+            "ensure DpapiCredentialProvider is available."
+        )
+    if not isinstance(provider, DpapiCredentialProvider):
+        raise RuntimeError(
+            "FL_ENV=production requires DpapiCredentialProvider; "
+            f"got: {type(provider).__name__}"
         )
 
 
@@ -221,11 +344,14 @@ def create_default_app() -> FastAPI:
 
     Raises:
         RuntimeError: ``FL_ENV=production`` で必須環境変数が未設定の場合
-            (R2-C-1 本番昇格ガード)。
+            (R2-C-1 本番昇格ガード)、または DPAPI provider が利用不能で
+            ``FakeCredentialProvider`` フォールバックが検知された場合
+            (R2-M-2)。
     """
     env_name = os.environ.get("FL_ENV", "").strip().lower()
     if env_name in _PRODUCTION_ENV_VALUES:
         _require_production_envs()
+        _require_production_dpapi()
     cfg_env = os.environ.get("FL_CONFIG_PATH")
     if cfg_env:
         cfg = load_config(Path(cfg_env))

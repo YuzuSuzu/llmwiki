@@ -26,9 +26,9 @@ from feature_locator.domain.ports.wiki_renderer import WikiPageRenderer
 
 __all__ = [
     "AclProvider",
-    "Converter",
     "ConversionErrorKind",
     "ConversionResult",
+    "Converter",
     "EditDistanceIndex",
     "FeatureExtractor",
     "FileClassifier",

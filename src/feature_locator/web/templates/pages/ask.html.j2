@@ -1,0 +1,60 @@
+{#-
+  /ask 自然言語問い合わせページ (T14 Phase 8 / FR-11)
+  - h1 必須 (a11y)
+  - aria-live="polite" で回答エリアを通知
+  - external モードでは「Codex CLI 利用」を案内
+  - HTMX で部分更新 (POST /ask → #ask-response 差し替え)
+-#}
+{% extends "layouts/default.html.j2" %}
+
+{% block main %}
+<div class="max-w-max-content-width mx-auto p-gutter">
+  <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">自然言語質問 (Ask)</h1>
+  <p class="text-body-default text-on-surface-variant mb-6">
+    社内ドキュメントの可視範囲に基づいた回答を生成します。LLM は ACL を超える情報は返しません。
+  </p>
+
+  {% if llm_mode == "external" %}
+    {% from "macros/flash.html.j2" import flash %}
+    {{ flash('info', '本サーバは external モードのため、回答生成は Codex CLI 側で行います。tools/ask.py を実行してください。', 'ask-external') }}
+  {% elif llm_mode == "none" %}
+    {% from "macros/flash.html.j2" import flash %}
+    {{ flash('warning', 'LLM 機能は無効化されています (mode=none)。', 'ask-none') }}
+  {% endif %}
+
+  <form
+    {% if llm_mode == "embedded" %}
+      hx-post="/ask"
+      hx-target="#ask-response"
+      hx-swap="innerHTML"
+      hx-disabled-elt="this"
+    {% else %}
+      method="post" action="/ask"
+    {% endif %}
+    aria-label="自然言語質問フォーム"
+    class="mb-6 flex flex-col gap-3"
+  >
+    <label for="ask-question" class="text-body-default text-on-surface">質問内容</label>
+    <textarea id="ask-question" name="question" required minlength="1" maxlength="1000"
+              rows="4"
+              placeholder="例: 在庫管理機能の最新仕様書はどこにありますか?"
+              class="w-full bg-surface-container-low border border-outline-variant rounded p-3 focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface"></textarea>
+    <button type="submit"
+            {% if llm_mode != "embedded" %}disabled aria-disabled="true"{% endif %}
+            class="self-end px-4 py-2 bg-primary text-on-primary font-semibold rounded hover:bg-primary-container focus-ring disabled:opacity-50 disabled:cursor-not-allowed">
+      質問する
+    </button>
+  </form>
+
+  <section id="ask-response" aria-live="polite" aria-atomic="true"
+           class="bg-surface-container-low border border-outline-variant rounded p-4 min-h-[160px]">
+    {% if response %}
+      {% include "partials/llm_response.html.j2" %}
+    {% else %}
+      <p class="text-body-default text-on-surface-variant">
+        回答はここに表示されます。
+      </p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

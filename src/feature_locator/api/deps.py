@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from feature_locator.application.admin.user_admin_service import UserAdminService
     from feature_locator.application.audit_service import AuditServices
     from feature_locator.application.impact_service import ImpactAnalysisService
+    from feature_locator.application.llm.ask_service import AskServices
     from feature_locator.application.search.search_service import SearchService
     from feature_locator.domain.services.auth_service import VerifiedSession
 
@@ -43,6 +44,9 @@ class AppContainer:
     search_service: SearchService
     rate_limiter: RateLimiter
     db_path: str
+    #: T14 Phase 8 LLM 連携。external モードでは ``ask_service.mode`` を
+    #: 見てハンドラが 503 (not_available) を返す。None なら /ask は 503。
+    ask_services: AskServices | None = None
 
 
 def get_container(request: Request) -> AppContainer:
@@ -95,6 +99,13 @@ def get_search_service(
     return container.search_service
 
 
+def get_ask_services(
+    container: AppContainer = Depends(get_container),
+) -> "AskServices | None":
+    """``AskServices`` を返す (未設定なら ``None``、T14 Phase 8)。"""
+    return container.ask_services
+
+
 def get_rate_limiter(
     container: AppContainer = Depends(get_container),
 ) -> RateLimiter:
@@ -137,6 +148,7 @@ def require_step_up(request: Request) -> VerifiedSession:
 __all__ = [
     "AppContainer",
     "get_acl_services",
+    "get_ask_services",
     "get_audit_services",
     "get_auth_services",
     "get_container",

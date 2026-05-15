@@ -1,14 +1,19 @@
-"""L1 Bitmap キャッシュ (T15 Phase 9b、ADR-005)。
+"""L1 Bitmap キャッシュ (T15 Phase 9b、ADR-005、Round 2 DR M-8 でチューニング)。
 
 pyroaring ``BitMap`` を SID 別の可視 file_id 集合キャッシュとして保持する。
 
 - TTL: ``L1_TTL_SECONDS`` (5 分)
-- LRU: ``L1_MAX_SIDS`` (100 SID、約 100MB 上限目安、NFR-P-04)
+- LRU: ``L1_MAX_SIDS`` (既定 500 SID、約 500MB 上限目安、NFR-P-04)
 - thundering herd 抑制: ``asyncio.Lock`` + inflight dedupe (spike_05 継承)
 - ``Clock`` Port 注入 (ADR-017 テスト決定論性)
 
+Round 2 DR M-8: L1_MAX_SIDS を 100 → 500 に拡張。本番想定 1,000 SID の
+ホット集合 (Zipf 上位 50%) を L1 に常駐させ、NFR-P-04 (>95%) を満たすため。
+環境変数 ``FL_L1_MAX_SIDS`` で実行時オーバライド可能 (運用調整用)。
+
 参照:
 - doc/output/04_architecture.md v0.4 §11
+- doc/output/41_t21_dr_round2.md M-8
 - tests/spikes/spike_05_l1_cold_start.py / spike_08_l1_bitmap_capacity.py
 """
 
@@ -16,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -30,8 +36,30 @@ logger = logging.getLogger(__name__)
 #: L1 TTL (秒)、ADR-005 既定 5 分。
 L1_TTL_SECONDS: int = 300
 
-#: L1 に同居する SID 数の上限 (LRU)、NFR-P-04 メモリ目安 100MB。
-L1_MAX_SIDS: int = 100
+
+def _resolve_default_max_sids() -> int:
+    """Round 2 DR M-8: 環境変数 ``FL_L1_MAX_SIDS`` で実行時オーバライド可能。
+
+    既定値 500 は spike_08_l1_bitmap_capacity の RSS 計測に基づく安全圏 (~500MB)。
+    """
+    raw = os.environ.get("FL_L1_MAX_SIDS")
+    if not raw:
+        return 500
+    try:
+        v = int(raw)
+        if v <= 0:
+            raise ValueError
+        return v
+    except (TypeError, ValueError):
+        logger.warning(
+            "invalid FL_L1_MAX_SIDS=%r, fall back to 500 (Round 2 M-8)", raw
+        )
+        return 500
+
+
+#: L1 に同居する SID 数の上限 (LRU)、NFR-P-04 メモリ目安 ~500MB。
+#: Round 2 M-8: 100 → 500 に拡張。1000 SID 環境ではホット集合の大半を L1 に保持できる。
+L1_MAX_SIDS: int = _resolve_default_max_sids()
 
 
 @dataclass(frozen=True)

@@ -29,17 +29,20 @@ logger = logging.getLogger(__name__)
 
 #: HTML response に付与する共通セキュリティヘッダ (Major-T13-5)。
 #:
-#: ``Content-Security-Policy`` は CDN (Tailwind / Google Fonts / unpkg) を許可。
-#: CDN 排除は Critical-2 (T17 DevOps build 連携) で対応するため、本値は段階対応。
+#: H-7 (T17): Tailwind PostCSS build に切替えたため、CDN
+#: (``cdn.tailwindcss.com`` / ``unpkg.com`` / ``fonts.googleapis.com``)
+#: は CSP から完全に外す。``script-src 'self'`` を厳格化し、
+#: ``style-src 'unsafe-inline'`` のみ a11y focus ring 等の最小限の
+#: インラインスタイル対応で残置 (Tailwind 生成 CSS は外部ファイル)。
 HTML_SECURITY_HEADERS: Final[dict[str, str]] = {
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://unpkg.com; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com data:; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data:; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
         "frame-ancestors 'none'; "
@@ -64,6 +67,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             for name, value in HTML_SECURITY_HEADERS.items():
                 response.headers.setdefault(name, value)
         return response
+
 
 #: 静的ファイル URL prefix (マジックナンバー定数化)。
 STATIC_URL_PREFIX: Final[str] = "/static"

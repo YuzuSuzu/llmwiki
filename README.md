@@ -33,6 +33,28 @@ doc/
 
 詳細は `doc/output/FINAL_REPORT.md` を参照。
 
+## 開発環境セットアップ
+
+Windows ローカル開発時は **UTF-8 source mode を必ず有効化** すること (H-1 / T17):
+
+```powershell
+# 永続化
+[Environment]::SetEnvironmentVariable("PYTHONUTF8", "1", "User")
+[Environment]::SetEnvironmentVariable("PYTHONIOENCODING", "utf-8", "User")
+```
+
+または個別シェルで `setx PYTHONUTF8 1` / `$env:PYTHONUTF8="1"` を設定する。
+
+設定しない場合、`import-linter` / 日本語 docstring を含む `pytest` / `ruff` で
+``UnicodeDecodeError: 'cp932'`` が発生する (Windows の既定 cp932 デコード経路に
+落ちるため)。`Makefile` および `.github/workflows/ci.yml` では本変数を強制設定
+しているため、CI および `make` 経由は影響を受けない。
+
+Tailwind CSS / HTMX の本番ビルドは `npm install && npm run build` で生成し、
+`src/feature_locator/web/static/css/tailwind.css` および
+`src/feature_locator/web/static/js/htmx.min.js` としてリポジトリにコミットする
+(CDN 依存ゼロ運用、H-7)。
+
 ## ステータス
 
 設計フェーズ完了。PoC スパイク 8 項目の実施 → PoC 実装 → 本番昇格 の段階へ。

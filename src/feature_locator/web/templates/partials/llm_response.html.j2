@@ -1,0 +1,50 @@
+{#-
+  LLM 回答の部分テンプレート (T14 Phase 8、HTMX 差し替え対象)
+  - status: ok / validation_failed / not_available / error
+  - sources: 構造化検索結果 (feature_id / canonical_name / file_count / project_labels)
+  - aria-live は親 (#ask-response) 側で設定
+-#}
+{% set status = response.status if response is defined and response else "" %}
+
+{% if status == "ok" %}
+  <h2 class="font-headline-md text-headline-md text-on-surface mb-2">回答</h2>
+  <p class="text-body-default text-on-surface whitespace-pre-wrap mb-4">{{ response.answer }}</p>
+
+  {% if response.sources %}
+    <h3 class="font-headline-sm text-on-surface mb-2">参照した機能 ({{ response.sources | length }})</h3>
+    <ul class="list-disc pl-6 space-y-1">
+      {% for s in response.sources %}
+        <li class="text-body-default text-on-surface">
+          <a href="/impact/{{ s.feature_id }}" class="text-primary underline focus-ring outline-none">
+            {{ s.canonical_name }}
+          </a>
+          <span class="text-body-sm text-on-surface-variant">
+            (files: {{ s.file_count }}{% if s.project_labels %} / {{ s.project_labels | join(', ') }}{% endif %})
+          </span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <p class="text-body-sm text-on-surface-variant mt-4">
+    model: <code>{{ response.model or "n/a" }}</code> / latency:
+    {{ response.latency_ms or 0 }} ms
+  </p>
+{% elif status == "validation_failed" %}
+  <h2 class="font-headline-md text-on-surface mb-2">回答を破棄しました</h2>
+  <p class="text-body-default text-on-surface">
+    安全性検証 (アクセス可能範囲外の情報含有) に失敗したため、回答全体を破棄しました。
+    質問内容を変えて再度お試しください。
+  </p>
+{% elif status == "not_available" %}
+  <h2 class="font-headline-md text-on-surface mb-2">LLM は利用できません</h2>
+  <p class="text-body-default text-on-surface">
+    本サーバでは LLM 機能が無効、または external モードで動作しています。
+    Codex CLI をご利用ください。
+  </p>
+{% elif status == "error" %}
+  <h2 class="font-headline-md text-on-surface mb-2">エラーが発生しました</h2>
+  <p class="text-body-default text-on-surface">
+    内部エラーが発生しました。しばらく経ってから再度お試しください。
+  </p>
+{% endif %}

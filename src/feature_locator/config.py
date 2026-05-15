@@ -12,6 +12,7 @@ Phase 2 以降で他セクション (auth / acl / search / llm 等) を拡張予
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,43 @@ class ConversionConfig:
     output_root: str = DEFAULT_CONVERSION_OUTPUT_ROOT
 
 
+#: ``llm`` セクションの既定値 (T14 Phase 8)。
+DEFAULT_LLM_TIMEOUT_SEC: int = 30
+DEFAULT_LLM_MAX_SEARCH_CONTEXT: int = 20
+DEFAULT_LLM_DEPLOYMENT: str = "gpt-4o"
+DEFAULT_LLM_API_KEY_ENV: str = "FL_AZURE_OPENAI_API_KEY"
+#: タイミング攻撃対策の最小応答時間 (秒、NFR-S-17 / R2-M-2 / H-2)。
+DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC: float = 0.2
+#: ``min_response_latency_sec`` の環境変数オーバーライド名 (H-2)。
+LLM_MIN_RESPONSE_LATENCY_ENV: str = "FL_LLM_MIN_RESPONSE_LATENCY_SEC"
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    """``llm`` セクション (FR-11 / FR-22)。
+
+    Attributes:
+        mode: ``external`` (既定) / ``embedded`` / ``none``。
+        azure_endpoint: 明示指定の Azure OpenAI endpoint。
+            None なら ``FL_AZURE_OPENAI_ENDPOINT`` 環境変数を参照。
+        azure_api_key_env: API キーの環境変数名 (既定 ``FL_AZURE_OPENAI_API_KEY``)。
+        azure_deployment: deployment 名 (既定 ``gpt-4o``)。
+        timeout_sec: LLM 呼出タイムアウト秒。
+        max_search_context: LLM に送る top-N 件数 (token 上限管理)。
+        min_response_latency_sec: NFR-S-17 サイドチャネル対策の最小応答時間 (秒)。
+            ``AskService`` のタイミング padding に利用 (H-2)。環境変数
+            ``FL_LLM_MIN_RESPONSE_LATENCY_SEC`` で本番校正可能。
+    """
+
+    mode: str = "external"
+    azure_endpoint: str | None = None
+    azure_api_key_env: str = DEFAULT_LLM_API_KEY_ENV
+    azure_deployment: str = DEFAULT_LLM_DEPLOYMENT
+    timeout_sec: int = DEFAULT_LLM_TIMEOUT_SEC
+    max_search_context: int = DEFAULT_LLM_MAX_SEARCH_CONTEXT
+    min_response_latency_sec: float = DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC
+
+
 @dataclass(frozen=True)
 class Config:
     """設定ファイルのトップレベル構造。"""
@@ -97,6 +135,7 @@ class Config:
     scan: ScanConfig
     logging: LoggingConfig
     conversion: ConversionConfig = field(default_factory=ConversionConfig)
+    llm: LlmConfig = field(default_factory=LlmConfig)
 
 
 def _coerce_target_roots(raw: list[dict[str, Any]] | None) -> tuple[TargetRoot, ...]:
@@ -188,22 +227,81 @@ def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
     on_error = str(raw.get("on_error", "record_and_skip"))
     if on_error not in _VALID_ON_ERROR:
         raise ValueError(
-            f"config.conversion.on_error must be one of {sorted(_VALID_ON_ERROR)}, "
-            f"got {on_error!r}"
+            f"config.conversion.on_error must be one of {sorted(_VALID_ON_ERROR)}, got {on_error!r}"
         )
 
     # Major-5: max_file_mb は 0 以下を弾く (全件 too_large による誤運用防止)。
     max_file_mb = int(raw.get("max_file_mb", DEFAULT_CONVERSION_MAX_FILE_MB))
     if max_file_mb <= 0:
-        raise ValueError(
-            f"config.conversion.max_file_mb must be > 0, got {max_file_mb}"
-        )
+        raise ValueError(f"config.conversion.max_file_mb must be > 0, got {max_file_mb}")
 
     return ConversionConfig(
         use_markitdown=bool(raw.get("use_markitdown", True)),
         max_file_mb=max_file_mb,
         on_error=on_error,
         output_root=str(raw.get("output_root", DEFAULT_CONVERSION_OUTPUT_ROOT)),
+    )
+
+
+_VALID_LLM_MODES: frozenset[str] = frozenset({"external", "embedded", "none"})
+
+
+def _coerce_llm(raw: dict[str, Any] | None) -> LlmConfig:
+    """``llm`` セクションを変換する (省略可、T14 Phase 8)。
+
+    Raises:
+        ValueError: ``mode`` が ``_VALID_LLM_MODES`` 以外、または
+            ``timeout_sec`` / ``max_search_context`` が 0 以下のとき。
+    """
+    if raw is None:
+        # H-2: llm セクション省略時でも env オーバーライドを受け付ける。
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("config.llm must be a mapping")
+
+    mode = str(raw.get("mode", "external"))
+    if mode not in _VALID_LLM_MODES:
+        raise ValueError(f"config.llm.mode must be one of {sorted(_VALID_LLM_MODES)}, got {mode!r}")
+    timeout_sec = int(raw.get("timeout_sec", DEFAULT_LLM_TIMEOUT_SEC))
+    if timeout_sec <= 0:
+        raise ValueError(f"config.llm.timeout_sec must be > 0, got {timeout_sec}")
+    max_ctx = int(raw.get("max_search_context", DEFAULT_LLM_MAX_SEARCH_CONTEXT))
+    if max_ctx <= 0:
+        raise ValueError(f"config.llm.max_search_context must be > 0, got {max_ctx}")
+    endpoint = raw.get("azure_endpoint") or raw.get("endpoint") or None
+    if endpoint is not None and not isinstance(endpoint, str):
+        raise ValueError("config.llm.azure_endpoint must be a string")
+    api_key_env = str(raw.get("api_key_env", DEFAULT_LLM_API_KEY_ENV))
+    deployment = str(raw.get("deployment", DEFAULT_LLM_DEPLOYMENT))
+    # H-2: min_response_latency_sec の優先順位
+    #   1. 環境変数 FL_LLM_MIN_RESPONSE_LATENCY_SEC
+    #   2. YAML config.llm.min_response_latency_sec
+    #   3. DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC (0.2)
+    raw_latency: Any = raw.get("min_response_latency_sec", DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC)
+    env_latency_raw = os.environ.get(LLM_MIN_RESPONSE_LATENCY_ENV)
+    if env_latency_raw is not None and env_latency_raw.strip() != "":
+        try:
+            raw_latency = float(env_latency_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{LLM_MIN_RESPONSE_LATENCY_ENV} must be a float, got {env_latency_raw!r}"
+            ) from exc
+    try:
+        min_latency = float(raw_latency)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"config.llm.min_response_latency_sec must be a float, got {raw_latency!r}"
+        ) from exc
+    if min_latency < 0:
+        raise ValueError(f"config.llm.min_response_latency_sec must be >= 0, got {min_latency}")
+    return LlmConfig(
+        mode=mode,
+        azure_endpoint=endpoint,
+        azure_api_key_env=api_key_env,
+        azure_deployment=deployment,
+        timeout_sec=timeout_sec,
+        max_search_context=max_ctx,
+        min_response_latency_sec=min_latency,
     )
 
 
@@ -238,4 +336,5 @@ def load_config(path: Path) -> Config:
         scan=_coerce_scan(raw.get("scan")),
         logging=_coerce_logging(raw.get("logging")),
         conversion=_coerce_conversion(raw.get("conversion")),
+        llm=_coerce_llm(raw.get("llm")),
     )

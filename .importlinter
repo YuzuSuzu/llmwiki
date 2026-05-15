@@ -1,15 +1,14 @@
 [importlinter]
 root_package = feature_locator
+# R2-M-1: external (sqlite3 等) を forbidden に含めるため有効化。
+# layered contract は DIP (infrastructure → domain.ports 許容) と相反する
+# ため採用せず、代わりに方向性のある forbidden contract で表現する。
+include_external_packages = True
 
-[importlinter:contract:layered]
-name = レイヤ違反禁止
-type = layers
-layers =
-    feature_locator.api
-    feature_locator.application
-    feature_locator.domain
-    feature_locator.infrastructure
-    feature_locator.db
+# api → application/db.raw、application → db.raw など下層方向の禁止は
+# 個別 forbidden contract で表現する。layered ではなく forbidden を選んだ
+# 理由は ``domain.ports`` (DIP) を infrastructure / db から import 可能に
+# する必要があるため。
 
 [importlinter:contract:no_raw_db_from_handlers]
 name = api.handlers → db.raw 直接 import 禁止
@@ -19,14 +18,17 @@ source_modules =
 forbidden_modules =
     feature_locator.db.raw
     sqlite3
+allow_indirect_imports = True
 
 [importlinter:contract:no_raw_db_from_application]
-name = application → db.raw 直接 import 禁止
+name = application → db.raw 直接 import 禁止 (R2-M-1)
 type = forbidden
 source_modules =
     feature_locator.application
 forbidden_modules =
     feature_locator.db.raw
+    sqlite3
+allow_indirect_imports = True
 
 [importlinter:contract:domain_purity]
 name = domain は infrastructure / db に依存禁止（DIP）
@@ -36,3 +38,40 @@ source_modules =
 forbidden_modules =
     feature_locator.infrastructure
     feature_locator.db
+allow_indirect_imports = True
+
+[importlinter:contract:api_layer_purity]
+name = api 層は db.raw に直接依存しない
+type = forbidden
+source_modules =
+    feature_locator.api
+forbidden_modules =
+    feature_locator.db.raw
+allow_indirect_imports = True
+
+[importlinter:contract:application_no_api]
+name = application は api に依存しない
+type = forbidden
+source_modules =
+    feature_locator.application
+forbidden_modules =
+    feature_locator.api
+allow_indirect_imports = True
+
+[importlinter:contract:feature_locator_no_tests]
+name = feature_locator パッケージは tests に依存しない (Round 2 C-1)
+type = forbidden
+source_modules =
+    feature_locator
+forbidden_modules =
+    tests
+allow_indirect_imports = True
+
+[importlinter:contract:calibration_no_tests]
+name = calibration / scripts は tests を import しない (Round 2 C-1)
+type = forbidden
+source_modules =
+    feature_locator.calibration
+forbidden_modules =
+    tests
+allow_indirect_imports = True

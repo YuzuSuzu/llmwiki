@@ -30,6 +30,14 @@ defaults:
   run:
     shell: pwsh
 
+# H-1 (T17): cp932 デコード障害根絶のため全 job で UTF-8 強制。
+# Windows runner で .importlinter / pyproject.toml / 日本語 docstring を
+# 読む際の ``UnicodeDecodeError: 'cp932'`` を抑止する。個別 step の env
+# は廃止し、ここで一元管理する。
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   lint-imports:
     name: import-linter (NFR-M-10)
@@ -107,3 +115,171 @@ jobs:
           name: coverage
           path: coverage.xml
           if-no-files-found: ignore
+
+  tailwind-build:
+    # H-7 (T17): Tailwind PostCSS build がコミット成果物と一致するか検証。
+    # 本番デプロイで CDN 依存ゼロを保証するため、CSS の差分を CI で確認する。
+    name: tailwind build verify (H-7)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci || npm install
+      - name: Tailwind build
+        run: npm run build:css
+      - name: Verify no drift in tailwind.css
+        # build 成果物 (src/feature_locator/web/static/css/tailwind.css)
+        # がコミット済の物と一致しない場合は失敗させる。
+        run: git diff --exit-code src/feature_locator/web/static/css/tailwind.css
+
+  wiki-visibility-check:
+    # AUD-C-2 (T20 監査): NFR-S-25 / 要件 §10 #17。
+    # Wiki 生成物 (state/wiki/**/*.md) に「不可視」機能名が漏洩していないかを
+    # ACL snapshot 突合で検査する。本番運用で per-user wiki 発行時の防衛線。
+    # PoC では admin 視点 snapshot のサンプルを生成し、自己整合 (visible のみ)
+    # を確認する smoke job として動作する。
+    name: wiki visibility check (NFR-S-25 / 要件 §10 #17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Prepare smoke fixture
+        run: |
+          mkdir -p ci-fixture/wiki ci-fixture/snapshot
+          cat > ci-fixture/wiki/sample.md <<'EOF'
+          # サンプル機能ページ
+
+          本機能は PoC 公開対象。
+          EOF
+          cat > ci-fixture/snapshot/acl.json <<'EOF'
+          {
+            "visible_feature_names": ["サンプル機能ページ", "公開対象"],
+            "invisible_feature_names": ["極秘機能Z"]
+          }
+          EOF
+      - name: Run wiki visibility check (smoke)
+        run: |
+          python scripts/check_wiki_visibility.py \
+            --wiki-root ci-fixture/wiki \
+            --acl-snapshot ci-fixture/snapshot/acl.json \
+            --report-out ci-fixture/report.json
+      - name: Upload visibility report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wiki-visibility-report
+          path: ci-fixture/report.json
+          if-no-files-found: ignore
+
+  a11y-axe:
+    # T19 Phase 9: axe-core (WCAG 2.1 AA) を Playwright + ローカル Uvicorn で
+    # 自動検査する。Tailwind build 成果物を前提とするため tailwind-build に依存。
+    # Linux ランナーを使うのは Playwright の chromium バイナリ配布の都合。
+    name: a11y axe-core (NFR-Q-03)
+    runs-on: ubuntu-latest
+    needs: [tailwind-build]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # Linux 環境では pywin32 を除外 (extras 'windows' 不使用)
+          pip install -e ".[dev]"
+          pip install "playwright>=1.45,<2.0"
+      - name: Install Node dependencies (axe-core)
+        run: npm ci || npm install
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Run a11y tests (axe-core)
+        run: python -m pytest tests/a11y -v --tb=short
+      - name: Upload axe-core artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-axe-results
+          path: |
+            test-results/
+            tests/a11y/_artifacts/
+          if-no-files-found: ignore
+
+  # R2-N-4: CI 失敗時に main 上で自動的に Issue を起票し 24h 以内のトリアージを担保する。
+  # 詳細は doc/runbooks/ci_failure_notification.md §3 を参照。
+  notify-failure:
+    name: notify on CI failure (R2-N-4)
+    if: failure() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [lint-imports, ruff, mypy, pytest, tailwind-build, wiki-visibility-check, a11y-axe]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update CI failure issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { repo, owner } = context.repo;
+            const run_id = context.runId;
+            const url = `https://github.com/${owner}/${repo}/actions/runs/${run_id}`;
+            const title = `CI Failure on main: ${context.workflow} #${context.runNumber}`;
+            const body = [
+              `CI failed on commit ${context.sha}.`,
+              ``,
+              `Run URL: ${url}`,
+              ``,
+              `Please triage within 24 hours per runbook §3:`,
+              `doc/runbooks/ci_failure_notification.md`,
+            ].join('\n');
+            const issues = await github.rest.issues.listForRepo({
+              owner, repo,
+              labels: 'ci-failure',
+              state: 'open',
+              per_page: 50,
+            });
+            const existing = issues.data.find(i => i.title === title);
+            if (!existing) {
+              await github.rest.issues.create({
+                owner, repo,
+                title, body,
+                labels: ['ci-failure'],
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo,
+                issue_number: existing.number,
+                body: `Another failure: ${url}`,
+              });
+            }
+      - name: Notify Slack (optional, secret-gated)
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "SLACK_WEBHOOK_URL not configured; skipping Slack notification."
+            exit 0
+          fi
+          payload=$(cat <<EOF
+          {"text": ":rotating_light: CI failure on main: ${{ github.workflow }} #${{ github.run_number }}\nCommit: ${{ github.sha }}\nRun: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}
+          EOF
+          )
+          curl -X POST -H 'Content-Type: application/json' --data "$payload" "$SLACK_WEBHOOK_URL"

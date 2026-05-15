@@ -34,19 +34,39 @@ def test_encode_decode_roundtrip() -> None:
 
 
 def test_tampered_signature_rejected() -> None:
-    """signature を 1 文字変えると ``InvalidCursor`` になる。"""
+    """signature を 1 文字変えると ``InvalidCursor`` になる。
+
+    R2-M-3: HMAC-SHA256 → base64url 末尾文字は 4 bit パディングを含むため、
+    sig[-1] の改変だけでは ``base64.urlsafe_b64decode`` が同一バイト列を
+    復元するケース (約 6.25%) が存在し flaky になっていた。
+    sig の中央バイトを改変することで decode 後のバイト列が必ず変化することを
+    保証する (HMAC verify は constant-time compare で確実に失敗する)。
+    """
     cursor = encode_cursor(CursorState(offset=1))
     payload, sig = cursor.split(".")
-    tampered_sig = sig[:-1] + ("A" if sig[-1] != "A" else "B")
+    assert len(sig) >= 2, "signature too short"
+    mid = len(sig) // 2
+    # 中央文字を「他の base64url 文字」に確実に置換する。
+    replacement = "A" if sig[mid] != "A" else "B"
+    tampered_sig = sig[:mid] + replacement + sig[mid + 1 :]
+    assert tampered_sig != sig
     with pytest.raises(InvalidCursor):
         decode_cursor(f"{payload}.{tampered_sig}")
 
 
 def test_tampered_payload_rejected() -> None:
-    """payload を 1 文字変えても signature 不一致で reject される。"""
+    """payload を 1 文字変えても signature 不一致で reject される。
+
+    R2-M-3: 末尾パディングビットを避け中央文字を改変することで decode 後の
+    バイト列差を保証する。
+    """
     cursor = encode_cursor(CursorState(offset=1))
     payload, sig = cursor.split(".")
-    tampered_payload = payload[:-1] + ("A" if payload[-1] != "A" else "B")
+    assert len(payload) >= 2
+    mid = len(payload) // 2
+    replacement = "A" if payload[mid] != "A" else "B"
+    tampered_payload = payload[:mid] + replacement + payload[mid + 1 :]
+    assert tampered_payload != payload
     with pytest.raises(InvalidCursor):
         decode_cursor(f"{tampered_payload}.{sig}")
 

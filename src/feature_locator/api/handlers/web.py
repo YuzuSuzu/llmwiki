@@ -34,9 +34,11 @@ from fastapi.templating import Jinja2Templates
 from feature_locator.api.constants import (
     COOKIE_SAMESITE,
     COOKIE_SECURE,
+    CSRF_COOKIE_NAME,
     SESSION_COOKIE_NAME,
 )
 from feature_locator.api.deps import (
+    get_ask_services,
     get_audit_services,
     get_auth_services,
     get_impact_service,
@@ -62,6 +64,41 @@ _COOKIE_MAX_AGE_SEC: Final[int] = 60 * 60
 def _current_session(request: Request) -> Any | None:
     """middleware が attach した ``VerifiedSession`` を取得 (なければ None)。"""
     return getattr(request.state, "session", None)
+
+
+def _current_csrf_token(request: Request) -> str:
+    """現セッションに紐づいた平文 CSRF token を取得する (R2-C-3 / NFR-S-04)。
+
+    Web UI 側は ``fl_csrf`` Cookie に平文 CSRF token を保持する
+    (login 時に発行)。Cookie が無い / 未認証なら空文字を返し、
+    template の ``meta`` タグも空のまま (HTMX 送信は AuthMiddleware で 403)。
+    """
+    if _current_session(request) is None:
+        return ""
+    return request.cookies.get(CSRF_COOKIE_NAME, "")
+
+
+def _base_context(
+    request: Request,
+    *,
+    page_title: str,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """全ページ共通の render context を生成する (R2-C-3)。
+
+    ``csrf_token`` / ``current_user`` を必ず注入し、各ハンドラの記載漏れを
+    防ぐ。``extra`` は呼出側の追加キー (response, hits, error_message 等)。
+    """
+    session = _current_session(request)
+    ctx: dict[str, Any] = {
+        "request": request,
+        "page_title": page_title,
+        "current_user": _user_view(session),
+        "csrf_token": _current_csrf_token(request),
+    }
+    if extra:
+        ctx.update(extra)
+    return ctx
 
 
 def _user_view(session: Any | None) -> dict[str, Any] | None:
@@ -122,13 +159,15 @@ def login_form(
     """
     if _current_session(request) is not None:
         return RedirectResponse(url=DEFAULT_AFTER_LOGIN_PATH, status_code=302)
-    context = {
-        "request": request,
-        "page_title": "Sign in",
-        "next_path": next or DEFAULT_AFTER_LOGIN_PATH,
-        "error_message": None,
-        "username_prefill": "",
-    }
+    context = _base_context(
+        request,
+        page_title="Sign in",
+        extra={
+            "next_path": next or DEFAULT_AFTER_LOGIN_PATH,
+            "error_message": None,
+            "username_prefill": "",
+        },
+    )
     return templates.TemplateResponse(request, "pages/login.html.j2", context)
 
 
@@ -169,13 +208,15 @@ def login_submit(
             "web login failed",
             extra={"reason": str(getattr(result, "reason", "unknown"))},
         )
-        context = {
-            "request": request,
-            "page_title": "Sign in",
-            "next_path": next,
-            "error_message": "ユーザ ID / パスワード / TOTP のいずれかが正しくありません",
-            "username_prefill": username,
-        }
+        context = _base_context(
+            request,
+            page_title="Sign in",
+            extra={
+                "next_path": next,
+                "error_message": "ユーザ ID / パスワード / TOTP のいずれかが正しくありません",
+                "username_prefill": username,
+            },
+        )
         # 認証失敗時は 401 を返してフォーム再表示
         return templates.TemplateResponse(request, "pages/login.html.j2", context, status_code=401)
 
@@ -193,6 +234,21 @@ def login_submit(
         samesite=COOKIE_SAMESITE,
         path="/",
     )
+    # R2-C-3: CSRF token をセッションと紐づけて Cookie 発行 (NFR-S-04)。
+    # HttpOnly **でない** Cookie に平文 CSRF token を保存 — HTMX configRequest
+    # が meta タグ ``csrf-token`` (テンプレ render 時に Cookie から注入) を
+    # 読み出して ``X-CSRF-Token`` ヘッダに乗せる。AuthMiddleware 側で
+    # ヘッダ SHA-256 が DB 保存 hash と一致するかを検証する。
+    if result.plaintext_csrf is not None:
+        redirect.set_cookie(
+            key=CSRF_COOKIE_NAME,
+            value=result.plaintext_csrf,
+            max_age=_COOKIE_MAX_AGE_SEC,
+            httponly=False,  # JS / template から読み出す必要があるため
+            secure=COOKIE_SECURE,
+            samesite=COOKIE_SAMESITE,
+            path="/",
+        )
     return redirect
 
 
@@ -210,6 +266,8 @@ def logout(
             logger.exception("logout failed (non-fatal)")
     redirect = RedirectResponse(url=LOGIN_PATH, status_code=302)
     redirect.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    # R2-C-3: CSRF Cookie もセッション破棄時にクリアする。
+    redirect.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
     return redirect
 
 
@@ -263,16 +321,17 @@ async def search_page(
             logger.warning("search failed: %s", exc)
             error_message = "検索処理でエラーが発生しました"
 
-    context = {
-        "request": request,
-        "page_title": "Search results",
-        "current_user": _user_view(session),
-        "query": q,
-        "hits": hits,
-        "total": total,
-        "error_message": error_message,
-        "active_nav": "search",
-    }
+    context = _base_context(
+        request,
+        page_title="Search results",
+        extra={
+            "query": q,
+            "hits": hits,
+            "total": total,
+            "error_message": error_message,
+            "active_nav": "search",
+        },
+    )
     return templates.TemplateResponse(request, "pages/search.html.j2", context)
 
 
@@ -316,15 +375,16 @@ def impact_page(
         logger.exception("impact analyze failed")
         error_message = "影響範囲調査でエラーが発生しました"
 
-    context = {
-        "request": request,
-        "page_title": "Impact analysis",
-        "current_user": _user_view(session),
-        "feature_id": feature_id,
-        "report": report,
-        "error_message": error_message,
-        "active_nav": "impact",
-    }
+    context = _base_context(
+        request,
+        page_title="Impact analysis",
+        extra={
+            "feature_id": feature_id,
+            "report": report,
+            "error_message": error_message,
+            "active_nav": "impact",
+        },
+    )
     return templates.TemplateResponse(request, "pages/impact.html.j2", context)
 
 
@@ -343,14 +403,109 @@ def folder_page(
     session = _current_session(request)
     if session is None:
         return _redirect_to_login(next_path="/folder")
-    context = {
-        "request": request,
-        "page_title": "Folder",
-        "current_user": _user_view(session),
-        "folder_path": path,
-        "active_nav": "folder",
-    }
+    context = _base_context(
+        request,
+        page_title="Folder",
+        extra={"folder_path": path, "active_nav": "folder"},
+    )
     return templates.TemplateResponse(request, "pages/folder.html.j2", context)
+
+
+# ----------------------------------------------------------------------
+# /ask (T14 Phase 8)
+# ----------------------------------------------------------------------
+
+#: ask フォームの最大文字数 (API schema と整合)。
+_ASK_MAX_QUESTION_LEN: Final[int] = 1000
+
+
+def _resolve_llm_mode(ask_services: Any | None) -> str:
+    """ask_services から現在の LLM モード文字列を取り出す。"""
+    if ask_services is None:
+        return "none"
+    try:
+        return str(ask_services.ask_service.mode.value)
+    except (AttributeError, ValueError):
+        return "external"
+
+
+@router.get("/ask", response_class=HTMLResponse)
+def ask_page(
+    request: Request,
+    templates: Jinja2Templates = Depends(get_templates),
+    ask_services: Any = Depends(get_ask_services),
+) -> Response:
+    """自然言語問い合わせ画面 (T14 Phase 8)。"""
+    session = _current_session(request)
+    if session is None:
+        return _redirect_to_login(next_path="/ask")
+    context = _base_context(
+        request,
+        page_title="Ask (LLM)",
+        extra={
+            "llm_mode": _resolve_llm_mode(ask_services),
+            "response": None,
+            "active_nav": "ask",
+        },
+    )
+    return templates.TemplateResponse(request, "pages/ask.html.j2", context)
+
+
+@router.post("/ask", response_class=HTMLResponse)
+async def ask_submit(
+    request: Request,
+    question: str = Form(..., min_length=1, max_length=_ASK_MAX_QUESTION_LEN),
+    templates: Jinja2Templates = Depends(get_templates),
+    ask_services: Any = Depends(get_ask_services),
+) -> Response:
+    """HTMX submit → 部分テンプレ ``partials/llm_response.html.j2`` を返す。"""
+    session = _current_session(request)
+    if session is None:
+        return _redirect_to_login(next_path="/ask")
+    if ask_services is None or session.user.sid is None:
+        # partials は base 継承しないため request/csrf 最小キーのみ
+        ctx = {
+            "request": request,
+            "response": {"status": "not_available"},
+            "csrf_token": _current_csrf_token(request),
+        }
+        return templates.TemplateResponse(
+            request, "partials/llm_response.html.j2", ctx
+        )
+
+    try:
+        report = await ask_services.ask_service.ask(
+            question,
+            requesting_sid=str(session.user.sid),
+            user_id=int(session.user.user_id),
+        )
+    except (RuntimeError, ValueError):
+        logger.exception("web /ask failed")
+        ctx = {"request": request, "response": {"status": "error"}}
+        return templates.TemplateResponse(
+            request, "partials/llm_response.html.j2", ctx
+        )
+
+    response_view: dict[str, Any] = {"status": report.status}
+    if report.response is not None:
+        response_view["answer"] = report.response.answer
+        response_view["model"] = report.response.model
+        response_view["latency_ms"] = int(report.response.latency_ms)
+    response_view["sources"] = [
+        {
+            "feature_id": int(s.get("feature_id", 0) or 0),
+            "canonical_name": str(s.get("canonical_name", "")),
+            "file_count": int(s.get("file_count", 0) or 0),
+            "project_labels": list(s.get("project_labels") or []),
+        }
+        for s in report.sources
+        if isinstance(s.get("feature_id"), int)
+    ]
+    return templates.TemplateResponse(
+        request,
+        "partials/llm_response.html.j2",
+        {"request": request, "response": response_view},
+    )
 
 
 # ----------------------------------------------------------------------
@@ -369,13 +524,14 @@ def admin_users_page(
     if session is None:
         return _redirect_to_login(next_path="/ui/admin/users")
     if not session.user.is_admin:
-        context = {
-            "request": request,
-            "page_title": "Forbidden",
-            "current_user": _user_view(session),
-            "error_code": 403,
-            "error_message": "管理者ロールが必要です",
-        }
+        context = _base_context(
+            request,
+            page_title="Forbidden",
+            extra={
+                "error_code": 403,
+                "error_message": "管理者ロールが必要です",
+            },
+        )
         return templates.TemplateResponse(
             request, "pages/errors/403.html.j2", context, status_code=403
         )
@@ -389,14 +545,15 @@ def admin_users_page(
         except (RuntimeError, ValueError):
             logger.exception("list_users failed")
 
-    context = {
-        "request": request,
-        "page_title": "Admin - users",
-        "current_user": _user_view(session),
-        "users": users,
-        "step_up_required": not step_up_ok,
-        "active_nav": "admin",
-    }
+    context = _base_context(
+        request,
+        page_title="Admin - users",
+        extra={
+            "users": users,
+            "step_up_required": not step_up_ok,
+            "active_nav": "admin",
+        },
+    )
     return templates.TemplateResponse(request, "pages/admin/users.html.j2", context)
 
 
@@ -414,13 +571,14 @@ def admin_audit_page(
         return templates.TemplateResponse(
             request,
             "pages/errors/403.html.j2",
-            {
-                "request": request,
-                "page_title": "Forbidden",
-                "current_user": _user_view(session),
-                "error_code": 403,
-                "error_message": "管理者ロールが必要です",
-            },
+            _base_context(
+                request,
+                page_title="Forbidden",
+                extra={
+                    "error_code": 403,
+                    "error_message": "管理者ロールが必要です",
+                },
+            ),
             status_code=403,
         )
     step_up_ok = session.session.step_up_verified_at is not None
@@ -428,14 +586,15 @@ def admin_audit_page(
         return templates.TemplateResponse(
             request,
             "pages/admin/audit_log.html.j2",
-            {
-                "request": request,
-                "page_title": "Audit log",
-                "current_user": _user_view(session),
-                "audit_entries": [],
-                "step_up_required": True,
-                "active_nav": "admin",
-            },
+            _base_context(
+                request,
+                page_title="Audit log",
+                extra={
+                    "audit_entries": [],
+                    "step_up_required": True,
+                    "active_nav": "admin",
+                },
+            ),
         )
     # 監査ログ取得は T20 で本実装、ここでは直近 50 件 (verifier 経由)
     entries: list[dict[str, Any]] = []
@@ -448,14 +607,15 @@ def admin_audit_page(
     return templates.TemplateResponse(
         request,
         "pages/admin/audit_log.html.j2",
-        {
-            "request": request,
-            "page_title": "Audit log",
-            "current_user": _user_view(session),
-            "audit_entries": entries,
-            "step_up_required": False,
-            "active_nav": "admin",
-        },
+        _base_context(
+            request,
+            page_title="Audit log",
+            extra={
+                "audit_entries": entries,
+                "step_up_required": False,
+                "active_nav": "admin",
+            },
+        ),
     )
 
 
@@ -501,13 +661,14 @@ def error_403(
     return templates.TemplateResponse(
         request,
         "pages/errors/403.html.j2",
-        {
-            "request": request,
-            "page_title": "Forbidden",
-            "current_user": _user_view(_current_session(request)),
-            "error_code": 403,
-            "error_message": "アクセスが拒否されました",
-        },
+        _base_context(
+            request,
+            page_title="Forbidden",
+            extra={
+                "error_code": 403,
+                "error_message": "アクセスが拒否されました",
+            },
+        ),
         status_code=403,
     )
 
@@ -521,13 +682,14 @@ def error_404(
     return templates.TemplateResponse(
         request,
         "pages/errors/404.html.j2",
-        {
-            "request": request,
-            "page_title": "Not found",
-            "current_user": _user_view(_current_session(request)),
-            "error_code": 404,
-            "error_message": "ページが見つかりません",
-        },
+        _base_context(
+            request,
+            page_title="Not found",
+            extra={
+                "error_code": 404,
+                "error_message": "ページが見つかりません",
+            },
+        ),
         status_code=404,
     )
 
@@ -541,13 +703,14 @@ def error_500(
     return templates.TemplateResponse(
         request,
         "pages/errors/500.html.j2",
-        {
-            "request": request,
-            "page_title": "Server error",
-            "current_user": _user_view(_current_session(request)),
-            "error_code": 500,
-            "error_message": "内部エラーが発生しました",
-        },
+        _base_context(
+            request,
+            page_title="Server error",
+            extra={
+                "error_code": 500,
+                "error_message": "内部エラーが発生しました",
+            },
+        ),
         status_code=500,
     )
 

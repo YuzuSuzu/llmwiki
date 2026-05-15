@@ -70,10 +70,17 @@ def test_static_js_is_served(web_client: TestClient) -> None:
 
 
 def test_error_403_page_renders(web_client: TestClient) -> None:
-    """403 エラーページが render できる (プレビュー用エンドポイント経由)。"""
+    """403 エラーページが render できる (プレビュー用エンドポイント経由)。
+
+    T18: AuditMiddleware の CHECK 制約違反 (action enum 外) を修正後の
+    リグレッション。テンプレート文言と HTTP ステータスの両方を検証する。
+    """
     resp = web_client.get("/_errors/403")
     assert resp.status_code == 403
-    assert "403 Forbidden" in resp.text
+    body = resp.text
+    # テンプレート (pages/errors/403.html.j2) と HTTP reason の両方を検証
+    assert "403" in body
+    assert "アクセス拒否" in body
 
 
 def test_logout_clears_cookie(web_client: TestClient) -> None:

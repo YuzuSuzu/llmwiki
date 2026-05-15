@@ -320,9 +320,127 @@ def feature_projects(
 
 
 @app.command("ask")
-def ask(question: str = typer.Argument(...)) -> None:
-    """自然言語問い合わせ (/ask, LLM モード切替対応)。"""
-    raise NotImplementedError("CLI: ask は Phase 8 (T14) で実装する")
+def ask(
+    question: str = typer.Argument(..., help="自然言語の質問文 (max 1000 chars)"),
+    sid: str | None = typer.Option(
+        None, "--sid", help="依頼ユーザの SID (省略時は環境変数 FL_REQUEST_SID)"
+    ),
+    config: Path | None = typer.Option(
+        None, "--config", "-c", help="config.yaml (llm.mode を判定)"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+    user_id: int | None = typer.Option(
+        None, "--user-id", help="audit_log 用 user_id (任意)"
+    ),
+) -> None:
+    """自然言語問い合わせ (T14 Phase 8、external/embedded 切替)。
+
+    - external (既定): ``tools/ask.py`` を案内するエラーで終了する。
+    - embedded: ``AskService.ask`` を呼び、JSON で結果を出力する。
+    """
+    import asyncio
+    import json
+    import logging
+    import os
+
+    from feature_locator.application.llm.ask_service import (
+        AskServiceConfig,
+        ask_services_from_db_path,
+    )
+    from feature_locator.config import LlmConfig, load_config
+    from feature_locator.infrastructure.llm import (
+        AzureOpenAIAdapter,
+        NullLlmAdapter,
+    )
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    llm_cfg: LlmConfig | None = None
+    if config is not None:
+        cfg = load_config(Path(config).resolve())
+        llm_cfg = cfg.llm
+
+    mode = (llm_cfg.mode if llm_cfg else os.environ.get("FL_LLM_MODE", "external"))
+    if mode == "external":
+        typer.echo(
+            json.dumps(
+                {
+                    "status": "not_available",
+                    "reason": "external mode: run tools/ask.py via Codex CLI",
+                },
+                ensure_ascii=False,
+            )
+        )
+        raise typer.Exit(code=0)
+    if mode == "none":
+        typer.echo(
+            json.dumps(
+                {"status": "not_available", "reason": "LLM disabled"},
+                ensure_ascii=False,
+            )
+        )
+        raise typer.Exit(code=0)
+
+    requesting_sid = sid or os.environ.get("FL_REQUEST_SID")
+    if not requesting_sid:
+        typer.echo(
+            "ask: --sid (or FL_REQUEST_SID env) is required for embedded mode",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        adapter = AzureOpenAIAdapter(
+            endpoint=(llm_cfg.azure_endpoint if llm_cfg else None),
+            deployment=(llm_cfg.azure_deployment if llm_cfg else "gpt-4o"),
+            api_key_env=(
+                llm_cfg.azure_api_key_env if llm_cfg else "FL_AZURE_OPENAI_API_KEY"
+            ),
+        )
+    except RuntimeError as exc:
+        logger.warning("Azure OpenAI init failed: %s", exc)
+        # 機密漏洩防止のため詳細は stderr に出す (stdout は機械可読 JSON のみ)
+        typer.echo(f"ask: embedded LLM unavailable: {exc}", err=True)
+        # fallback: NullLlmAdapter で 503 相当
+        adapter = NullLlmAdapter()
+
+    ask_cfg = AskServiceConfig(
+        timeout_sec=(llm_cfg.timeout_sec if llm_cfg else 30),
+        max_search_context=(llm_cfg.max_search_context if llm_cfg else 20),
+    )
+    services = ask_services_from_db_path(
+        str(db_path) if db_path else None,
+        llm_adapter=adapter,
+        config=ask_cfg,
+    )
+
+    async def _run() -> object:
+        return await services.ask_service.ask(
+            question, requesting_sid=str(requesting_sid), user_id=user_id
+        )
+
+    report = asyncio.run(_run())
+    out: dict[str, object] = {
+        "status": report.status,  # type: ignore[attr-defined]
+        "mode": adapter.mode.value if hasattr(adapter.mode, "value") else str(adapter.mode),
+    }
+    response_obj = getattr(report, "response", None)
+    if response_obj is not None:
+        out["answer"] = response_obj.answer
+        out["model"] = response_obj.model
+        out["latency_ms"] = int(response_obj.latency_ms)
+        out["sources"] = list(report.sources)  # type: ignore[attr-defined]
+    if report.status not in ("ok", "not_available"):  # type: ignore[attr-defined]
+        out["reason"] = getattr(report, "reason", "")
+    typer.echo(json.dumps(out, ensure_ascii=False))
+    if report.status == "ok":  # type: ignore[attr-defined]
+        raise typer.Exit(code=0)
+    if report.status == "not_available":  # type: ignore[attr-defined]
+        raise typer.Exit(code=0)
+    if report.status == "validation_failed":  # type: ignore[attr-defined]
+        raise typer.Exit(code=3)
+    raise typer.Exit(code=1)
 
 
 # -----------------------------------------------------------------------------
@@ -425,6 +543,134 @@ def db_current() -> None:
     typer.echo(result.stdout)
     if result.returncode != 0:
         raise typer.Exit(code=result.returncode)
+
+
+# -----------------------------------------------------------------------------
+# 校正系 (T21 Phase 9 NFR-O-05 再校正)
+# -----------------------------------------------------------------------------
+
+
+@app.command("calibrate-quality")
+def calibrate_quality(
+    goldset: Path = typer.Option(
+        Path("tests/fixtures/classifier_goldset.yaml"),
+        "--goldset",
+        help="gold-set YAML パス (acceptance_criteria を閾値の唯一の出典として読込)",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        help="出力 JSON パス (省略時 state/calibration/quality_YYYYMMDD.json)",
+    ),
+    strict: bool = typer.Option(
+        False, "--strict", help="NFR-O-05 目標未達で exit 1"
+    ),
+    db: Path | None = typer.Option(
+        None,
+        "--db",
+        help=(
+            "本番 SearchService 対象 DB パス。未指定なら FL_INDEX_DB 環境変数 "
+            "→ 既定 index DB の順で解決し、いずれも無ければ dry calibration。"
+        ),
+    ),
+    profile: str = typer.Option(
+        "light",
+        "--profile",
+        case_sensitive=False,
+        help="計測プロファイル (light/medium/heavy)。レポートに記録。",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="JSON 書出を抑制 (CI dry validation / strict 連携用)。",
+    ),
+) -> None:
+    """gold-set で nDCG@20 / F1 / alias_recall / mAP を計算する (T21)。
+
+    Round 1 DR M-3 対応: importlib.spec_from_file_location を撤去し、
+    scripts ディレクトリを sys.path に追加して通常 import 経由で呼ぶ。
+    sys.modules 副作用は最小化される。
+
+    Round 2 DR M-6 対応:
+        本コマンドは「本番昇格判定の証跡生成行為」であり、NFR-S-13 の対象。
+        実行終了後に ``AuditService.record_event(action="calibrate_quality", ...)``
+        を呼び、出力 JSON のパス・SHA-256・pass_overall を audit_log に記録する。
+        ``--db`` 未指定で既定 DB が存在しない場合は audit 記録をスキップし
+        warning を stderr に出す (CLI は exit 0 を返す)。
+    """
+    _ensure_basic_logging()
+    import hashlib
+    import json
+    import logging
+    import sys
+
+    audit_logger = logging.getLogger(__name__)
+
+    if profile.lower() not in {"light", "medium", "heavy"}:
+        typer.echo(f"invalid --profile: {profile}", err=True)
+        raise typer.Exit(code=2)
+
+    scripts_dir = Path(__file__).resolve().parents[2] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import calibrate_quality as cq  # type: ignore[import-not-found]
+
+    argv: list[str] = ["--goldset", str(goldset), "--profile", profile.lower()]
+    resolved_output = output or cq._default_output_path()  # type: ignore[attr-defined]
+    argv.extend(["--output", str(resolved_output)])
+    if strict:
+        argv.append("--strict")
+    if db is not None:
+        argv.extend(["--db", str(db)])
+    if dry_run:
+        argv.append("--dry-run")
+    code = int(cq.main(argv))
+
+    # Round 2 M-6: audit_log への記録 (NFR-S-13)。
+    # 出力 JSON が存在する場合のみ SHA-256 を計算し、pass_overall を併記する。
+    try:
+        from feature_locator.application.audit_service import (
+            audit_services_from_db_path,
+        )
+
+        target_db = str(db) if db is not None else None
+        report_path = Path(resolved_output)
+        sha256_hex = ""
+        pass_overall: bool | None = None
+        if report_path.exists():
+            data = report_path.read_bytes()
+            sha256_hex = hashlib.sha256(data).hexdigest()
+            try:
+                doc = json.loads(data.decode("utf-8"))
+                pass_overall = bool(doc.get("pass_overall"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass_overall = None
+        audit_services = audit_services_from_db_path(target_db)
+        audit_services.audit_service.record_event(
+            action="calibrate_quality",
+            user_id=None,
+            resource_type="calibration_report",
+            resource_id=None,
+            allowed=(code == 0),
+            query=None,
+            metadata={
+                "output_path": str(resolved_output),
+                "sha256": sha256_hex,
+                "pass_overall": pass_overall,
+                "profile": profile.lower(),
+                "dry_run": dry_run,
+                "strict": strict,
+                "exit_code": code,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        # audit 記録失敗は本処理の成功を覆さない (best-effort)
+        audit_logger.warning(
+            "calibrate-quality audit recording skipped: %s", exc
+        )
+
+    if code != 0:
+        sys.exit(code)
 
 
 # -----------------------------------------------------------------------------
@@ -566,6 +812,155 @@ def user_disable(
         typer.echo(f"user-disable: not found or already disabled: {username}", err=True)
         raise typer.Exit(code=2)
     typer.echo(f"disabled: {username}")
+
+
+@app.command("migrate-totp")
+def migrate_totp(
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+    dry_run: bool = typer.Option(
+        True,
+        "--dry-run/--apply",
+        help=(
+            "--apply で実 DB 更新 (R2-C-1: 既定 True=dry-run、誤実行で全 TOTP "
+            "上書きを防止)"
+        ),
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help=(
+            "--apply 時の確認プロンプトを省略する (非対話自動化用、"
+            "R2-C-1 厳守: スクリプトからの誤実行は避けること)"
+        ),
+    ),
+    allow_fake_provider: bool = typer.Option(
+        False,
+        "--allow-fake-provider",
+        help=(
+            "DPAPI 不在環境で FakeCredentialProvider 利用を許容する "
+            "(R2-C-1: 既定 False。本番 DB に静的 XOR キーでラップした値を "
+            "書き込まないための安全装置。dev/CI で意図的に上書きする場合のみ)"
+        ),
+    ),
+) -> None:
+    """既存 ``users.totp_secret`` を DPAPI ラップ済形式に一括変換する (AUD-C-1)。
+
+    R2-C-1: 既定で ``--dry-run`` (副作用なし) に変更。``--apply`` で実 DB
+    反映するが、``DpapiCredentialProvider`` が利用できない環境 (= pywin32
+    不在 → ``FakeCredentialProvider`` フォールバック) では静的 XOR キーで
+    ラップされた値を本番 DB に書き込んでしまうため、``--apply`` を完全に
+    拒否する (``--allow-fake-provider`` を明示しない限り)。
+
+    NFR-S-23 移行用ワンショット。Base32 平文 (20〜32 文字、A-Z2-7) と
+    判定された行のみ wrap し、既に DPAPI ラップ済 (base64 文字列) と
+    思われる行はスキップする。判定は heuristic (Base32 文字集合) +
+    DPAPI unwrap 試行による。
+    """
+    import json
+    import logging
+    import re
+
+    from feature_locator.application.admin.user_admin_service import (
+        _default_totp_secret_storage,
+    )
+    from feature_locator.db.connection import create_app_engine, get_default_db_path
+    from feature_locator.infrastructure.credential.dpapi_provider import (
+        DpapiCredentialProvider,
+        FakeCredentialProvider,
+    )
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+    storage = _default_totp_secret_storage()
+    target_db = str(db_path) if db_path else get_default_db_path()
+
+    # R2-C-1: Fake provider 検知ガード。--apply かつ DPAPI 不在の場合は拒否。
+    # storage._provider を直接見ずに型判定するため、infrastructure 層の
+    # DpapiCredentialProvider をインスタンス化試行する (失敗 = Fake 経路)。
+    provider = getattr(storage, "_provider", None)
+    is_fake = isinstance(provider, FakeCredentialProvider)
+    if not is_fake and not isinstance(provider, DpapiCredentialProvider):
+        # 第三 provider 実装 (テスト等) は明示許容のみ受け入れる。
+        is_fake = True
+    if not dry_run and is_fake and not allow_fake_provider:
+        logger.error(
+            "migrate-totp aborted: DPAPI provider unavailable; "
+            "static XOR key would be persisted to production DB",
+            extra={"db_path": target_db},
+        )
+        typer.echo(
+            "migrate-totp: aborted. DPAPI (pywin32) is not available; "
+            "running --apply would write FakeCredentialProvider-wrapped "
+            "values (static XOR key) to the DB. Install pywin32 or pass "
+            "--allow-fake-provider for dev/CI explicit override.",
+            err=True,
+        )
+        raise typer.Exit(code=3)
+
+    # R2-C-1: --apply 時は確認プロンプト (--force で省略可)。
+    if not dry_run and not force:
+        typer.confirm(
+            "migrate-totp: 既存 TOTP 全件を DPAPI ラップ済形式に変換します。続行しますか?",
+            abort=True,
+        )
+
+    engine = create_app_engine(target_db)
+    base32_re = re.compile(r"^[A-Z2-7]{16,64}={0,6}$")
+
+    from sqlalchemy import text
+
+    migrated = 0
+    skipped = 0
+    failed: list[int] = []
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text("SELECT user_id, totp_secret FROM users WHERE totp_secret IS NOT NULL")
+        ).fetchall()
+        for row in rows:
+            user_id = int(row[0])
+            value = str(row[1])
+            # 既に DPAPI ラップ済か判定: unwrap が成功すれば skip。
+            try:
+                storage.retrieve(value)
+                skipped += 1
+                continue
+            except (ValueError, RuntimeError):
+                # unwrap 失敗 = 平文 Base32 と推定
+                pass
+            if not base32_re.match(value):
+                # Base32 でもなく unwrap もできない → 不正値、手動対応必要。
+                failed.append(user_id)
+                continue
+            if dry_run:
+                migrated += 1
+                continue
+            wrapped = storage.store(value)
+            conn.execute(
+                text(
+                    "UPDATE users SET totp_secret = :s, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE user_id = :u"
+                ),
+                {"s": wrapped, "u": user_id},
+            )
+            migrated += 1
+
+    typer.echo(
+        json.dumps(
+            {
+                "dry_run": dry_run,
+                "migrated": migrated,
+                "skipped_already_wrapped": skipped,
+                "failed_user_ids": failed,
+                "db_path": target_db,
+                "provider": (
+                    "fake" if is_fake else "dpapi"
+                ),
+            },
+            ensure_ascii=False,
+        )
+    )
+    if failed:
+        raise typer.Exit(code=2)
 
 
 @app.command("user-totp-reset")
@@ -718,6 +1113,50 @@ def audit_verify(
         logger.error("audit chain integrity violation", extra={
             "first_broken": result.first_broken_audit_id,
         })
+        raise typer.Exit(code=2)
+
+
+@app.command("audit-purge")
+def audit_purge(
+    days: int = typer.Option(90, "--days", help="保持日数 (AC-30 既定 90)"),
+    dry_run: bool = typer.Option(
+        True, "--dry-run/--apply", help="--apply で実 DB 削除を実行"
+    ),
+    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
+    archive_dir: Path = typer.Option(
+        Path("state/audit/archive"),
+        "--archive-dir",
+        help="アーカイブ DB の出力先 (audit_YYYYMM.db)",
+    ),
+) -> None:
+    """``audit_log`` の保持期間パージを実行する (AC-30, AUD-C-3)。
+
+    NFR-S-13 hash chain split:
+        期限超過行をアーカイブ DB に移送した後、本 DB から削除する。
+        アーカイブ最終行の ``row_hash`` を ``audit_<YYYYMM>.anchor.json`` に
+        記録するため、後続の ``audit-verify`` を ``allow_anchor_accept`` で
+        起動することで残存 chain の整合性を継続的に検証できる。
+
+    既定は ``--dry-run`` (副作用なし、対象件数のみ出力)。``--apply`` で
+    実 DB 反映する。本番運用では Windows Scheduled Task で日次起動。
+    """
+    import json
+    import logging
+
+    from feature_locator.application.admin.audit_retention_service import (
+        build_audit_retention_service,
+    )
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    service = build_audit_retention_service(
+        db_path=db_path, archive_dir=archive_dir
+    )
+    report = service.purge_older_than(days=days, dry_run=dry_run)
+    typer.echo(json.dumps(report.to_json(), ensure_ascii=False))
+    if report.errors:
+        logger.warning("audit-purge encountered errors", extra={"count": len(report.errors)})
         raise typer.Exit(code=2)
 
 

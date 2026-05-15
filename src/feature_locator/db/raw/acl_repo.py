@@ -44,6 +44,16 @@ class FileAclInsert:
 
 
 @dataclass(frozen=True)
+class FeatureAclInsert:
+    """``feature_acls`` 1 件分の入力 DTO (BLK-1 / FR-17)。"""
+
+    feature_id: int
+    sid: str
+    perm: str  # 'allow' | 'deny'
+    derived_from: str = "file_acl_intersection"
+
+
+@dataclass(frozen=True)
 class AclCacheEntry:
     """``acl_cache`` の 1 件 (put_many 用)。"""
 
@@ -173,6 +183,154 @@ def get_file_acls_for_sid(engine: Engine, sid: str) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
+def upsert_feature_acl(
+    engine: Engine,
+    *,
+    feature_id: int,
+    sid: str,
+    perm: str = "allow",
+    derived_from: str = "file_acl_intersection",
+) -> int:
+    """``feature_acls`` を 1 件 UPSERT する (FR-17 積集合派生)。
+
+    BLK-1 (T20 監査): feature_acls 一次テーブル populate のための writer。
+    UNIQUE(feature_id, sid, perm) を活用、重複は INSERT OR IGNORE で素通り。
+
+    Args:
+        engine: SQLAlchemy ``Engine``。
+        feature_id: 対象 ``features.feature_id``。
+        sid: 対象 SID。
+        perm: ``'allow'`` または ``'deny'``。
+        derived_from: 派生元 (``file_acl_intersection`` 等)。
+
+    Returns:
+        新規 ``acl_id`` (重複時は 0)。
+    """
+    if perm not in ("allow", "deny"):
+        raise ValueError(f"perm must be 'allow' or 'deny', got {perm!r}")
+    sql = text(
+        """
+        INSERT OR IGNORE INTO feature_acls (
+            feature_id, sid, perm, derived_from
+        ) VALUES (
+            :fid, :sid, :perm, :derived
+        )
+        """
+    )
+    with engine.begin() as conn:
+        result = conn.execute(
+            sql,
+            {
+                "fid": int(feature_id),
+                "sid": sid,
+                "perm": perm,
+                "derived": derived_from,
+            },
+        )
+        # SQLite INSERT OR IGNORE は重複時 rowcount=0 になる (lastrowid は
+        # 前回の INSERT 値を残すため信頼不能)。rowcount=0 のときは 0 を返す。
+        if (result.rowcount or 0) == 0:
+            return 0
+    return int(result.lastrowid or 0)
+
+
+def bulk_upsert_feature_acls(
+    engine: Engine,
+    entries: Sequence[FeatureAclInsert],
+) -> int:
+    """``feature_acls`` 複数行 INSERT OR IGNORE (BLK-1, FR-17)。
+
+    Args:
+        engine: SQLAlchemy ``Engine``。
+        entries: 投入対象 DTO 列。
+
+    Returns:
+        実際に挿入された件数 (``rowcount`` 合計)。
+    """
+    if not entries:
+        return 0
+    sql = text(
+        """
+        INSERT OR IGNORE INTO feature_acls (
+            feature_id, sid, perm, derived_from
+        ) VALUES (
+            :fid, :sid, :perm, :derived
+        )
+        """
+    )
+    params = [
+        {
+            "fid": int(e.feature_id),
+            "sid": e.sid,
+            "perm": e.perm,
+            "derived": e.derived_from,
+        }
+        for e in entries
+    ]
+    with engine.begin() as conn:
+        result = conn.execute(sql, params)
+    return int(result.rowcount or 0)
+
+
+def count_feature_acls(engine: Engine) -> int:
+    """``feature_acls`` 総件数 (BLK-1 populate idempotency 判定用)。"""
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT COUNT(*) FROM feature_acls")).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def populate_feature_acls_from_intersection(engine: Engine) -> int:
+    """``file_acls`` と ``feature_mentions`` の積集合から ``feature_acls`` を派生 populate する。
+
+    BLK-1 (T20 監査 / FR-17): 機能 ACL は file ACL の積集合から導出される。
+    Wiki / extraction 完了後にバッチで一次テーブルを構築することで
+    ``AclQueryService.get_visible_feature_ids`` のフォールバック (file_acls
+    → JOIN) を一次テーブル参照に切替可能になる (NFR-P-01 600ms SLA 担保)。
+
+    実装ロジック (idempotent):
+        feature_acls (feature_id, sid, perm='allow') について
+            sid が file_acl.allow を持つ全 file_id のうち、
+            その feature_id の feature_mentions と JOIN したものが
+            「(feature_id, sid) で allow」と判定される。
+        deny は file_acl.deny がいずれかの mention file_id にあれば deny 優先。
+
+    Args:
+        engine: SQLAlchemy ``Engine``。
+
+    Returns:
+        ``feature_acls`` に新規 INSERT された件数。
+    """
+    # allow: feature の少なくとも 1 つの mention に sid が allow を持つ
+    allow_sql = text(
+        """
+        INSERT OR IGNORE INTO feature_acls (feature_id, sid, perm, derived_from)
+        SELECT DISTINCT m.feature_id, fa.sid, 'allow', 'file_acl_intersection'
+          FROM feature_mentions m
+          JOIN file_acls fa ON fa.file_id = m.file_id
+         WHERE fa.perm = 'allow'
+           AND m.feature_id IS NOT NULL
+        """
+    )
+    # deny: 同上で deny 行を派生
+    deny_sql = text(
+        """
+        INSERT OR IGNORE INTO feature_acls (feature_id, sid, perm, derived_from)
+        SELECT DISTINCT m.feature_id, fa.sid, 'deny', 'file_acl_intersection'
+          FROM feature_mentions m
+          JOIN file_acls fa ON fa.file_id = m.file_id
+         WHERE fa.perm = 'deny'
+           AND m.feature_id IS NOT NULL
+        """
+    )
+    inserted = 0
+    with engine.begin() as conn:
+        r1 = conn.execute(allow_sql)
+        inserted += int(r1.rowcount or 0)
+        r2 = conn.execute(deny_sql)
+        inserted += int(r2.rowcount or 0)
+    return inserted
+
+
 def get_feature_acls_for_sid(engine: Engine, sid: str) -> list[int]:
     """``sid`` が ``allow`` を持つ ``feature_id`` 列を返す。"""
     sql = text(
@@ -187,6 +345,40 @@ def get_feature_acls_for_sid(engine: Engine, sid: str) -> list[int]:
     )
     with engine.connect() as conn:
         rows = conn.execute(sql, {"sid": sid}).fetchall()
+    return [int(r[0]) for r in rows]
+
+
+def get_feature_ids_for_file_ids(
+    engine: Engine, file_ids: Iterable[int]
+) -> list[int]:
+    """指定 ``file_ids`` に紐づく ``feature_id`` 集合を返す (R1-C-1)。
+
+    LLM Pre 検証で「ACL 可視 file_id から派生する feature 可視集合」を
+    独立に組み立てるために用いる。``feature_mentions`` JOIN を使う。
+
+    Args:
+        engine: SQLAlchemy ``Engine``。
+        file_ids: 対象 file_id 列 (空なら ``[]`` を返す)。
+
+    Returns:
+        重複排除済み ``feature_id`` 列。
+    """
+    ids = [int(f) for f in file_ids if f is not None]
+    if not ids:
+        return []
+    # SQLite IN 句は bind パラメータ列で展開する
+    placeholders = ",".join(f":f{i}" for i in range(len(ids)))
+    params = {f"f{i}": v for i, v in enumerate(ids)}
+    sql = text(
+        f"""
+        SELECT DISTINCT m.feature_id
+          FROM feature_mentions m
+         WHERE m.feature_id IS NOT NULL
+           AND m.file_id IN ({placeholders})
+        """  # noqa: S608 — placeholders はループ生成、値は bind param
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
     return [int(r[0]) for r in rows]
 
 

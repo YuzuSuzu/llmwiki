@@ -13,6 +13,7 @@ import pytest
 
 from feature_locator.api.app import (
     _PRODUCTION_REQUIRED_ENVS,
+    _require_production_dpapi,
     _require_production_envs,
     create_default_app,
 )
@@ -140,7 +141,20 @@ class TestCreateDefaultApp:
         tmp_path: Path,
         project_root: Path,
     ) -> None:
-        """``FL_ENV=production`` でも env 全充足なら起動する。"""
+        """``FL_ENV=production`` でも env 全充足なら起動する。
+
+        R2-M-2: DPAPI provider 検証も同時に実行されるため、pywin32 不在
+        環境 (Linux CI 等) では起動拒否となる。本テストはその場合 skip する。
+        """
+        from feature_locator.infrastructure.credential.dpapi_provider import (
+            _PYWIN32_CRYPT_AVAILABLE,
+        )
+
+        if not _PYWIN32_CRYPT_AVAILABLE:
+            pytest.skip(
+                "pywin32 unavailable; production guard now requires DPAPI (R2-M-2)"
+            )
+
         _clear_production_envs(monkeypatch)
         from alembic import command
         from alembic.config import Config as AlembicConfig
@@ -155,3 +169,60 @@ class TestCreateDefaultApp:
         _set_all_production_envs(monkeypatch, db_path=db_path)
         app = create_default_app()
         assert app is not None
+
+
+class TestRequireProductionDpapi:
+    """R2-M-2: pywin32 不在 / Fake provider 検知での起動拒否。"""
+
+    def test_fake_provider_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """pywin32 不在の環境では ``_require_production_dpapi`` が起動拒否する。
+
+        Windows + pywin32 環境では Fake にフォールバックしないため本テストは
+        skip する (Linux/CI で動作)。
+        """
+        from feature_locator.infrastructure.credential.dpapi_provider import (
+            _PYWIN32_CRYPT_AVAILABLE,
+        )
+
+        if _PYWIN32_CRYPT_AVAILABLE:
+            pytest.skip(
+                "pywin32 available; cannot trigger Fake fallback path"
+            )
+        with pytest.raises(RuntimeError) as exc:
+            _require_production_dpapi()
+        # メッセージに DPAPI/pywin32/FakeCredentialProvider のいずれかが含まれる
+        msg = str(exc.value)
+        assert any(k in msg for k in ("pywin32", "Fake", "DPAPI"))
+
+    def test_production_app_refuses_to_start_without_dpapi(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        project_root: Path,
+    ) -> None:
+        """``FL_ENV=production`` + env 全充足でも DPAPI 不在は起動拒否 (R2-M-2)。"""
+        from feature_locator.infrastructure.credential.dpapi_provider import (
+            _PYWIN32_CRYPT_AVAILABLE,
+        )
+
+        if _PYWIN32_CRYPT_AVAILABLE:
+            pytest.skip(
+                "pywin32 available; cannot trigger Fake fallback path"
+            )
+
+        _clear_production_envs(monkeypatch)
+        from alembic import command
+        from alembic.config import Config as AlembicConfig
+
+        db_path = tmp_path / "guard_no_dpapi.db"
+        cfg = AlembicConfig()
+        cfg.set_main_option(
+            "script_location", str(project_root / "src/feature_locator/db/migrations")
+        )
+        cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")
+        command.upgrade(cfg, "head")
+        _set_all_production_envs(monkeypatch, db_path=db_path)
+        with pytest.raises(RuntimeError):
+            create_default_app()

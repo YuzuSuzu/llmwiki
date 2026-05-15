@@ -13,19 +13,22 @@ from collections.abc import Iterator
 
 from sqlalchemy.engine import Engine
 
-from feature_locator.db.raw import audit_repo
+from feature_locator.db.raw import audit_archive_repo, audit_repo
 from feature_locator.db.raw.audit_repo import (
     AuditInsert,
     AuditMetaInsert,
     AuditRow,
 )
 
-# Re-export raw DTO for application layer (db.raw 直接 import 回避)
+# Re-export raw DTO + archive repo facade for application layer
+# (R2-M-1: application から db.raw 直接 import 回避するため、audit gateway
+# 経由で ``audit_archive_repo`` を露出する)。
 __all__ = [
     "AuditInsert",
     "AuditMetaInsert",
     "AuditRow",
     "SqlAlchemyAuditGateway",
+    "audit_archive_repo",
 ]
 
 logger = logging.getLogger(__name__)

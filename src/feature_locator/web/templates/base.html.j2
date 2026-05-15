@@ -1,122 +1,28 @@
 {#-
-  Feature Locator base layout (T13 Phase 7)
+  Feature Locator base layout (T13 Phase 7, H-7 で CDN 排除)
   - lang="ja" 明示 (a11y Critical)
-  - Stitch UI と整合する Material Design 3 風 design token を Tailwind CDN 経由で適用
+  - Stitch UI と整合する Material Design 3 風 design token は
+    tailwind.config.js + src/feature_locator/web/static/tailwind.input.css
+    に集約済。本番ビルド成果物 ``/static/css/tailwind.css`` を読み込む。
+  - 外部 CDN (`cdn.tailwindcss.com` / `unpkg.com` / `fonts.googleapis.com`)
+    の <script>/<link> は本テンプレから完全削除。CSP `script-src 'self'`
+    を許容する。
 -#}<!DOCTYPE html>
 <html lang="ja" class="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="strict-origin-when-cross-origin">
+  {# R1-C-2: HTMX 用 CSRF token meta (NFR-S-04 整合)。
+     csrf_token は web ハンドラから render 時に context へ注入される。
+     未ログイン時は空文字でレンダリングされ、HTMX form 送信は AuthMiddleware で
+     401 になる (本番想定通り)。 #}
+  <meta name="csrf-token" content="{{ csrf_token|default('') }}">
   <title>{% block title %}{{ page_title|default('Feature Locator') }} - Feature Locator{% endblock %}</title>
 
-  {# CDN: Tailwind + Material Symbols + Inter / JetBrains Mono #}
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=JetBrains+Mono:wght@400&family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap">
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config">
-    tailwind.config = {
-      darkMode: "class",
-      theme: {
-        extend: {
-          colors: {
-            "outline-variant": "#c4c5d6",
-            "outline": "#747686",
-            "surface-bright": "#fbf8ff",
-            "surface-dim": "#dad9e4",
-            "surface-container-low": "#f4f2fe",
-            "surface-container-highest": "#e2e1ec",
-            "surface-variant": "#e2e1ec",
-            "surface-container-lowest": "#ffffff",
-            "surface-container": "#eeedf8",
-            "surface-container-high": "#e8e7f2",
-            "background": "#fbf8ff",
-            "surface": "#fbf8ff",
-            "surface-card": "#FFFFFF",
-            "primary": "#1a40c2",
-            "primary-container": "#3b5bdb",
-            "primary-fixed": "#dde1ff",
-            "secondary": "#5c5f60",
-            "secondary-container": "#dee0e2",
-            "tertiary": "#863700",
-            "on-surface": "#1a1b23",
-            "on-surface-variant": "#444654",
-            "on-primary": "#ffffff",
-            "on-primary-container": "#e2e5ff",
-            "on-secondary": "#ffffff",
-            "on-error": "#ffffff",
-            "text-primary": "#1F2937",
-            "text-muted": "#4B5563",
-            "error": "#ba1a1a",
-            "error-red": "#DC2626",
-            "error-container": "#ffdad6",
-            "border-subtle": "#E4E7EB",
-            "warning-amber": "#B45309",
-            "mark-highlight": "rgba(59, 91, 219, 0.15)",
-            "inverse-on-surface": "#f1effb",
-            "inverse-surface": "#2f3038",
-            "inverse-primary": "#b8c3ff"
-          },
-          borderRadius: {
-            DEFAULT: "0.125rem",
-            lg: "0.25rem",
-            xl: "0.5rem",
-            full: "0.75rem"
-          },
-          spacing: {
-            "card-padding": "24px",
-            "gutter": "24px",
-            "unit": "8px",
-            "max-content-width": "1280px",
-            "header-height": "64px",
-            "sidebar-width": "280px"
-          },
-          fontFamily: {
-            "body-default": ["Inter", "system-ui", "sans-serif"],
-            "headline-xl": ["Inter"],
-            "headline-lg": ["Inter"],
-            "headline-md": ["Inter"],
-            "label-caps": ["Inter"],
-            "body-sm": ["Inter"],
-            "monospace-path": ["JetBrains Mono", "Consolas", "monospace"]
-          },
-          fontSize: {
-            "body-default": ["14px", { "lineHeight": "1.6", "fontWeight": "400" }],
-            "body-sm": ["13px", { "lineHeight": "1.5", "fontWeight": "400" }],
-            "headline-xl": ["32px", { "lineHeight": "1.2", "fontWeight": "300" }],
-            "headline-lg": ["24px", { "lineHeight": "1.3", "fontWeight": "600" }],
-            "headline-md": ["20px", { "lineHeight": "1.4", "fontWeight": "600" }],
-            "label-caps": ["12px", { "lineHeight": "1", "letterSpacing": "0.05em", "fontWeight": "600" }],
-            "monospace-path": ["13px", { "lineHeight": "1.4", "fontWeight": "400" }]
-          }
-        }
-      }
-    };
-  </script>
-  <style>
-    .material-symbols-outlined {
-      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-    }
-    .material-symbols-outlined.filled { font-variation-settings: 'FILL' 1; }
-    /* a11y: focus-visible リング (Tailwind ring プラグイン補強) */
-    :focus-visible { outline: none; }
-    .focus-ring:focus-visible,
-    a:focus-visible,
-    button:focus-visible,
-    input:focus-visible,
-    select:focus-visible,
-    textarea:focus-visible {
-      box-shadow: 0 0 0 2px #fbf8ff, 0 0 0 4px #1a40c2;
-      border-radius: 0.25rem;
-    }
-    /* visually-hidden helper (skip link 用) */
-    .visually-hidden:not(:focus):not(:active) {
-      position: absolute !important;
-      width: 1px; height: 1px;
-      padding: 0; margin: -1px;
-      overflow: hidden; clip: rect(0,0,0,0);
-      white-space: nowrap; border: 0;
-    }
-  </style>
+  {# H-7: 本番ビルド済 Tailwind CSS (CDN 依存ゼロ)。 #}
+  <link rel="stylesheet" href="{{ STATIC_URL_PREFIX }}/css/tailwind.css">
+  <link rel="stylesheet" href="{{ STATIC_URL_PREFIX }}/css/app.css">
   {% block head_extra %}{% endblock %}
 </head>
 <body class="{% block body_class %}bg-background text-on-surface font-body-default text-body-default antialiased min-h-screen{% endblock %}">
@@ -130,9 +36,12 @@
 
   {% block body %}{% endblock %}
 
-  {# HTMX (CDN, T17 でビルド差し替え予定) — login layout は省略可 #}
+  {# H-7: HTMX を local 配信 (CDN 排除)。``htmx.min.js`` は static/js/ に同梱。 #}
   {% block scripts %}
-  <script src="https://unpkg.com/htmx.org@1.9.12" defer></script>
+  <script src="{{ STATIC_URL_PREFIX }}/js/htmx.min.js" defer></script>
+  {# R1-C-2: HTMX 全送信に X-CSRF-Token ヘッダを自動付与 (NFR-S-04)。
+     CSP `script-src 'self'` 対応で別ファイル化。 #}
+  <script src="{{ STATIC_URL_PREFIX }}/js/csrf.js" defer></script>
   <script src="{{ STATIC_URL_PREFIX }}/js/app.js" defer></script>
   {% endblock %}
 </body>

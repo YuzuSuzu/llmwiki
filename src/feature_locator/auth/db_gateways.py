@@ -23,6 +23,7 @@ from datetime import datetime
 
 from sqlalchemy.engine import Engine
 
+from feature_locator.auth.totp_secret_storage import TotpSecretStorage
 from feature_locator.db.raw import sessions_repo, users_repo
 from feature_locator.db.raw.sessions_repo import SessionRecord
 from feature_locator.db.raw.users_repo import UserRecord
@@ -71,11 +72,27 @@ def _record_to_session(rec: SessionRecord) -> Session:
 
 
 class SqlAlchemyUsersGateway:
-    """``users_repo`` をラップし ``UsersGateway`` Protocol を満たす。"""
+    """``users_repo`` をラップし ``UsersGateway`` Protocol を満たす。
 
-    def __init__(self, engine: Engine) -> None:
-        """Args: engine: SQLAlchemy ``Engine``。"""
+    NFR-S-23 / AUD-C-1:
+        DB 内の ``users.totp_secret`` は DPAPI ラップ済 base64 文字列で保存される。
+        ``get_totp_secret`` 取得時に ``TotpSecretStorage.retrieve`` で平文 Base32
+        に戻し、認証 (TOTP 検証) 側に渡す。``totp_storage`` 未指定時は wrap 機構
+        を介さず生値を返す (DPAPI 移行前互換シナリオ、本番禁止)。
+    """
+
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        totp_storage: TotpSecretStorage | None = None,
+    ) -> None:
+        """Args:
+        engine: SQLAlchemy ``Engine``。
+        totp_storage: TOTP secret unwrap 用 Storage (None で unwrap 無効)。
+        """
         self._engine = engine
+        self._totp_storage = totp_storage
 
     def get_user_by_username(self, username: str) -> User | None:
         """``users_repo.get_user_by_username`` の委譲。"""
@@ -92,8 +109,29 @@ class SqlAlchemyUsersGateway:
         return users_repo.get_password_hash(self._engine, user_id)
 
     def get_totp_secret(self, user_id: int) -> str | None:
-        """TOTP secret 取得。"""
-        return users_repo.get_totp_secret(self._engine, user_id)
+        """TOTP secret 取得。
+
+        ``TotpSecretStorage`` が DI されている場合は DPAPI unwrap した平文
+        Base32 を返す。unwrap 失敗 (machine SID 変更等) 時は ``RuntimeError``
+        を logger.warning と共に発生させ、認証側に再 enrollment 要求の判断を
+        委ねる (ADR-012)。
+
+        Returns:
+            平文 Base32 secret (None 可)。
+        """
+        stored = users_repo.get_totp_secret(self._engine, user_id)
+        if stored is None:
+            return None
+        if self._totp_storage is None:
+            return stored
+        try:
+            return self._totp_storage.retrieve(stored)
+        except (RuntimeError, ValueError) as exc:
+            logger.warning(
+                "totp_secret unwrap failed; reenrollment required",
+                extra={"user_id": user_id, "error_kind": type(exc).__name__},
+            )
+            raise
 
     def increment_failed_attempts(self, user_id: int) -> int:
         """失敗回数 +1 (現在値を返す)。"""

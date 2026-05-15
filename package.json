@@ -1,0 +1,22 @@
+{
+  "name": "feature-locator-web-assets",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Feature Locator web build assets (Tailwind PostCSS pipeline, T17 H-7).",
+  "license": "Proprietary",
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/feature_locator/web/static/tailwind.input.css -o ./src/feature_locator/web/static/css/tailwind.css --minify",
+    "watch:css": "tailwindcss -i ./src/feature_locator/web/static/tailwind.input.css -o ./src/feature_locator/web/static/css/tailwind.css --watch",
+    "build:htmx": "node ./scripts/copy_htmx.js",
+    "build": "npm run build:css && npm run build:htmx"
+  },
+  "devDependencies": {
+    "@tailwindcss/container-queries": "^0.1.1",
+    "@tailwindcss/forms": "^0.5.7",
+    "autoprefixer": "^10.4.20",
+    "axe-core": "^4.10.0",
+    "htmx.org": "^1.9.12",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.13"
+  }
+}

@@ -1,0 +1,56 @@
+site_name: Feature Locator ユーザガイド
+site_description: 社内ドキュメントを横断検索できる Feature Locator のユーザ / 管理者向けガイド
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  language: ja
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - content.code.copy
+    - toc.follow
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+
+nav:
+  - ホーム: index.md
+  - ユーザ向け:
+      - user/README.md
+      - Quickstart: user/01_quickstart.md
+      - 検索の基本: user/02_search_basics.md
+      - AI に質問: user/03_ask_ai.md
+      - 困ったら: user/04_troubleshooting.md
+  - 管理者向け:
+      - admin/README.md
+      - セットアップ: admin/01_setup.md
+      - ユーザ管理: admin/02_user_management.md
+      - バックアップ・復旧: admin/03_backup_recovery.md
+      - 監視: admin/04_monitoring.md
+  - FAQ: faq.md
+  - 用語集: glossary.md
+
+markdown_extensions:
+  # 明示的な見出し ID 指定 ({#id}) を有効化 (日本語 anchor 安定化)
+  - attr_list
+  - toc:
+      permalink: true
+      # Unicode 対応の slugify (日本語見出しを anchor として保持)
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+
+plugins:
+  - search:
+      lang:
+        - ja
+        - en
+
+strict: true

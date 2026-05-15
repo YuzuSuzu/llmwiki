@@ -29,7 +29,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class UserRecord:
-    """``users`` テーブル 1 行の raw 表現 (domain 非依存)。"""
+    """``users`` テーブル 1 行の raw 表現 (domain 非依存)。
+
+    ``role`` は migration 0003 で追加された列 (``general`` がデフォルト)。
+    旧 DB (migration 0002 まで) との互換のため、選択時に列が未存在の場合は
+    ``general`` / ``admin`` (``is_admin=1`` の場合) を補完する。
+    """
 
     user_id: int
     username: str
@@ -41,6 +46,7 @@ class UserRecord:
     lockout_until: str | None  # ISO8601 文字列または None
     created_at: str
     updated_at: str
+    role: str = "general"  # 'admin' | 'audit_viewer' | 'general'
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,8 @@ class UserInsert:
         password_hash: Argon2id ハッシュ済の文字列。
         totp_secret: TOTP secret (admin 必須、None 可)。
         is_admin: 管理者フラグ。
+        role: ロール文字列 ('admin' | 'audit_viewer' | 'general')。
+            ``is_admin=True`` の場合は強制的に ``admin`` 扱い。
     """
 
     username: str
@@ -62,16 +70,17 @@ class UserInsert:
     password_hash: str
     totp_secret: str | None
     is_admin: bool
+    role: str = "general"
 
 
 _SELECT_COLUMNS = (
     "user_id, username, display_name, sid, is_admin, status, "
-    "failed_attempts, lockout_until, created_at, updated_at"
+    "failed_attempts, lockout_until, created_at, updated_at, role"
 )
 
 
-def _row_to_record(row: tuple) -> UserRecord:
-    """SQL 行 → ``UserRecord`` 変換。"""
+def _row_to_record(row: tuple) -> UserRecord:  # type: ignore[type-arg]
+    """SQL 行 → ``UserRecord`` 変換 (``role`` 列含む)。"""
     (
         user_id,
         username,
@@ -83,6 +92,7 @@ def _row_to_record(row: tuple) -> UserRecord:
         lockout_until,
         created_at,
         updated_at,
+        role,
     ) = row
     return UserRecord(
         user_id=int(user_id),
@@ -95,6 +105,7 @@ def _row_to_record(row: tuple) -> UserRecord:
         lockout_until=str(lockout_until) if lockout_until else None,
         created_at=str(created_at),
         updated_at=str(updated_at),
+        role=str(role) if role is not None else ("admin" if int(is_admin) else "general"),
     )
 
 
@@ -114,12 +125,17 @@ def insert_user(engine: Engine, user: UserInsert) -> int:
     if not user.username:
         raise ValueError("username must not be empty")
 
+    # is_admin=True の場合は role を 'admin' に正規化 (整合性保証)。
+    role_value = "admin" if user.is_admin else (user.role or "general")
+    if role_value not in {"admin", "audit_viewer", "general"}:
+        raise ValueError(f"invalid role: {role_value}")
+
     insert_sql = text(
         """
         INSERT INTO users (
-            username, display_name, sid, password_hash, totp_secret, is_admin
+            username, display_name, sid, password_hash, totp_secret, is_admin, role
         ) VALUES (
-            :username, :display_name, :sid, :password_hash, :totp_secret, :is_admin
+            :username, :display_name, :sid, :password_hash, :totp_secret, :is_admin, :role
         )
         RETURNING user_id
         """
@@ -140,6 +156,7 @@ def insert_user(engine: Engine, user: UserInsert) -> int:
                 "password_hash": user.password_hash,
                 "totp_secret": user.totp_secret,
                 "is_admin": 1 if user.is_admin else 0,
+                "role": role_value,
             },
         ).scalar_one()
     return int(new_id)

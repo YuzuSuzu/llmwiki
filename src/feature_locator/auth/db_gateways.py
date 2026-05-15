@@ -27,16 +27,28 @@ from feature_locator.auth.totp_secret_storage import TotpSecretStorage
 from feature_locator.db.raw import sessions_repo, users_repo
 from feature_locator.db.raw.sessions_repo import SessionRecord
 from feature_locator.db.raw.users_repo import UserRecord
-from feature_locator.domain.models.auth import Session, User, UserStatus
+from feature_locator.domain.models.auth import Session, User, UserRole, UserStatus
 
 logger = logging.getLogger(__name__)
 
 
 def _record_to_user(rec: UserRecord) -> User:
-    """``UserRecord`` → ``User`` (ドメイン) 変換。"""
+    """``UserRecord`` → ``User`` (ドメイン) 変換。
+
+    T22-B (R2-N-3): ``role`` 列を ``UserRole`` Enum に変換する。未知の値が
+    入っていた場合は安全側 (``GENERAL``) にフォールバックする。
+    """
     lockout_dt: datetime | None = None
     if rec.lockout_until:
         lockout_dt = datetime.fromisoformat(rec.lockout_until)
+    try:
+        role = UserRole(rec.role)
+    except ValueError:
+        logger.warning(
+            "users.role contains unknown value; falling back to GENERAL",
+            extra={"user_id": rec.user_id, "role_raw": rec.role},
+        )
+        role = UserRole.GENERAL
     return User(
         user_id=rec.user_id,
         username=rec.username,
@@ -48,6 +60,7 @@ def _record_to_user(rec: UserRecord) -> User:
         lockout_until=lockout_dt,
         created_at=rec.created_at,
         updated_at=rec.updated_at,
+        role=role,
     )
 
 

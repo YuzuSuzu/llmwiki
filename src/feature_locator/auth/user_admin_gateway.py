@@ -28,6 +28,7 @@ def insert_user(
     password_hash: str,
     totp_secret: str | None,
     is_admin: bool,
+    role: str = "general",
 ) -> int:
     """``users_repo.insert_user`` の委譲 + キーワード引数化。
 
@@ -39,6 +40,8 @@ def insert_user(
         password_hash: Argon2id hash 済の文字列。
         totp_secret: TOTP secret (admin のみ)。
         is_admin: 管理者フラグ。
+        role: ロール文字列 (``'admin'`` / ``'audit_viewer'`` / ``'general'``)。
+            ``is_admin=True`` の場合は内部で ``'admin'`` に正規化される。
 
     Returns:
         作成された user_id。
@@ -52,6 +55,7 @@ def insert_user(
             password_hash=password_hash,
             totp_secret=totp_secret,
             is_admin=is_admin,
+            role=role,
         ),
     )
 

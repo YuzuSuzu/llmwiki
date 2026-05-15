@@ -102,15 +102,23 @@ def _base_context(
 
 
 def _user_view(session: Any | None) -> dict[str, Any] | None:
-    """テンプレ用に user 情報を辞書化する。"""
+    """テンプレ用に user 情報を辞書化する。
+
+    T22-B (R2-N-3): ``role`` / ``can_view_audit`` を露出し、sidenav 等で
+    audit_viewer 向けの限定メニュー表示判定に使う。
+    """
     if session is None:
         return None
     user = session.user
+    role = getattr(user, "role", None)
+    role_str = role.value if hasattr(role, "value") else (str(role) if role else "general")
     return {
         "user_id": int(user.user_id),
         "username": str(user.username),
         "display_name": getattr(user, "display_name", None),
         "is_admin": bool(user.is_admin),
+        "role": role_str,
+        "can_view_audit": bool(getattr(user, "can_view_audit", user.is_admin)),
         "step_up_verified": session.session.step_up_verified_at is not None,
     }
 
@@ -563,11 +571,12 @@ def admin_audit_page(
     templates: Jinja2Templates = Depends(get_templates),
     audit_services: Any = Depends(get_audit_services),
 ) -> Response:
-    """監査ログ閲覧 (admin + step-up 必須)。"""
+    """監査ログ閲覧 (admin OR audit_viewer + step-up 必須、T22-B)。"""
     session = _current_session(request)
     if session is None:
         return _redirect_to_login(next_path="/ui/admin/audit-log")
-    if not session.user.is_admin:
+    # T22-B (R2-N-3): admin に加えて audit_viewer ロールも閲覧可。
+    if not session.user.can_view_audit:
         return templates.TemplateResponse(
             request,
             "pages/errors/403.html.j2",
@@ -576,7 +585,7 @@ def admin_audit_page(
                 page_title="Forbidden",
                 extra={
                     "error_code": 403,
-                    "error_message": "管理者ロールが必要です",
+                    "error_message": "監査ロール (admin または audit_viewer) が必要です",
                 },
             ),
             status_code=403,

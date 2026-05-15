@@ -27,7 +27,7 @@ from feature_locator.auth import user_admin_gateway
 from feature_locator.auth.db_gateways import SqlAlchemyUsersGateway
 from feature_locator.auth.totp_secret_storage import TotpSecretStorage
 from feature_locator.db.connection import create_app_engine, get_default_db_path
-from feature_locator.domain.models.auth import User
+from feature_locator.domain.models.auth import User, UserRole
 from feature_locator.domain.ports.password_hasher import PasswordHasher
 from feature_locator.domain.ports.sid_resolver import SidResolver
 from feature_locator.domain.services.auth_service import (
@@ -163,6 +163,7 @@ class UserAdminService:
         is_admin: bool = False,
         sid: str | None = None,
         lookup_sid: bool = False,
+        role: UserRole | str | None = None,
     ) -> AddUserResult:
         """新規ユーザを作成する。
 
@@ -173,17 +174,41 @@ class UserAdminService:
             is_admin: 管理者フラグ (True で TOTP 強制)。
             sid: 明示的に SID を指定する場合。
             lookup_sid: True かつ ``sid is None`` で SidResolver を呼ぶ。
+            role: ロール (``UserRole`` または文字列)。指定なしの場合は
+                ``is_admin=True`` → ``ADMIN``、それ以外は ``GENERAL`` に
+                自動決定する。``audit_viewer`` は ``is_admin=False`` の場合のみ
+                指定可能 (T22-B R2-N-3)。
 
         Returns:
             ``AddUserResult``。
 
         Raises:
-            ValueError: username / password が空、または既に存在する場合。
+            ValueError: username / password が空、既に存在する場合、または
+                role と is_admin の整合性が崩れている場合。
         """
         if not username:
             raise ValueError("username must not be empty")
         if not password:
             raise ValueError("password must not be empty")
+
+        # ---- role 解決 (T22-B) ----
+        resolved_role: UserRole
+        if role is None:
+            resolved_role = UserRole.ADMIN if is_admin else UserRole.GENERAL
+        else:
+            try:
+                resolved_role = role if isinstance(role, UserRole) else UserRole(role)
+            except ValueError as exc:
+                raise ValueError(f"invalid role: {role!r}") from exc
+            # is_admin と role の整合性チェック (audit_viewer は admin 兼任不可)。
+            if is_admin and resolved_role != UserRole.ADMIN:
+                raise ValueError(
+                    "is_admin=True requires role='admin' (audit_viewer cannot be admin)"
+                )
+            if resolved_role == UserRole.ADMIN and not is_admin:
+                raise ValueError(
+                    "role='admin' requires is_admin=True (TOTP 必須)"
+                )
 
         resolved_sid: str | None = sid
         if resolved_sid is None and lookup_sid and self._sid_resolver is not None:
@@ -213,6 +238,7 @@ class UserAdminService:
             password_hash=password_hash,
             totp_secret=stored_secret,
             is_admin=is_admin,
+            role=resolved_role.value,
         )
         user = self._users.get_user_by_id(user_id)
         if user is None:
@@ -225,6 +251,7 @@ class UserAdminService:
                 "user_id": user_id,
                 "username": username,
                 "is_admin": is_admin,
+                "role": resolved_role.value,
                 "sid_present": resolved_sid is not None,
             },
         )

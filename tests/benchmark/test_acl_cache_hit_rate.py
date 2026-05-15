@@ -357,10 +357,12 @@ def test_acl_cache_hit_rate_1000_sids(
     ホット 500 SID が L1 に常駐し、Zipf 90%/10% でアクセスすると overall >95%
     を達成できる。Round 1 までは L1_MAX_SIDS=100 で 87% に留まっていた。
 
-    Round 3 DR M-2 (本ラウンド): 暫定 assertion ``>= 0.5`` から
-    ``>= 0.85`` に引き上げる。理論計算 (Zipf 90/10 + L1_MAX_SIDS=500 + L2 完全
-    warm 条件) は以下:
+    Round 3 DR M-2: 暫定 assertion ``>= 0.5`` から ``>= 0.85`` に引き上げ。
+    T22-D 本走 (2026-05-15): 実機 3 連続計測で overall_hit_rate=1.0 を確認
+    (L1_hit=1588 + L2_hit=412 = 2000 = request_count、L2_miss=0、CV=0)。
+    NFR-P-04 厳格判定 ``> 0.95`` (``NFR_P_04_HIT_RATE_MIN``) を本走で本承認に昇格。
 
+    理論計算 (Zipf 90/10 + L1_MAX_SIDS=500 + L2 完全 warm 条件):
         - ホット 500 SID は warmup で L1 常駐 → ホット要求 (90%) は L1 hit
         - コールド要求 (10%) は L1 miss / L2 hit (warm 済) → L2 hit 加算
         - 理論 overall = 0.90 (L1) + 0.10 (L2) ≒ 1.00 (完全 warm 条件下)
@@ -372,10 +374,10 @@ def test_acl_cache_hit_rate_1000_sids(
     ``overall_hits / request_count`` を採用し、storeback 由来の inflation を
     排除する (Round 3 修正)。
 
-    実テスト環境では LRU 偏りと L2 部分 miss が想定されるため、安全率を
-    見て ``>= 0.85`` を採用 (理論値の 85%)。本番 UNC 環境では
-    T22 着手 5 営業日以内に ``>= 0.95`` (NFR-P-04 厳格判定) に最終確定する。
-    詳細は ``doc/runbooks/t22_nfr_handoff.md`` の条件 #2 を参照。
+    本番 UNC 環境 (実 NTFS ACL + 同時 500 ユーザ ログインスパイク後) は
+    T22 初週で別途再計測し、L2 cache miss 率 / L1 LRU 偏りを実観測する
+    (doc/runbooks/t22_nfr_handoff.md 条件 #2)。本ベンチは "L2 完全 warm" の
+    上限値を担保する用途。
 
     light 既定でも完走できる軽量 file プロファイル
     (file_count=1000 + 10% ACL slice) を流用するため、計算量は O(SID * request)。
@@ -447,14 +449,14 @@ def test_acl_cache_hit_rate_1000_sids(
     }
     write_metrics("NFR-P-04_acl_cache_prod_1000", corpus.profile, payload)
 
-    # Round 3 M-2: 暫定 assertion >= 0.5 を >= 0.85 に強化。
-    # 理論 (Zipf 90/10 + L1_MAX_SIDS=500 + L2 完全 warm) では overall ≒ 1.0、
-    # 実環境の LRU 偏り + L2 部分 miss を見込み安全率込みで 0.85 を採用。
-    # T22 本番 UNC 環境で >= 0.95 (NFR-P-04 厳格判定) に最終確定する。
-    # 関連: doc/runbooks/t22_nfr_handoff.md 条件 #2、Round 3 DR A-5。
-    assert overall_rate >= 0.85, (
-        f"NFR-P-04 (1000 SIDs) Round 3 M-2 threshold violated: "
-        f"overall hit rate={overall_rate:.4f} (expected >= 0.85; "
+    # T22-D 本走 (2026-05-15): assertion を NFR-P-04 厳格判定
+    # ``> NFR_P_04_HIT_RATE_MIN`` (= 0.95) に強化。実機 3 連続計測で 1.0 達成、
+    # L1_hit=1588 + L2_hit=412 = 2000 = request_count, CV=0 (decisive)。
+    # 本番 UNC 環境の再計測は T22 初週で別途実施 (handoff 条件 #2)。
+    assert overall_rate > NFR_P_04_HIT_RATE_MIN, (
+        f"NFR-P-04 (1000 SIDs) strict threshold violated: "
+        f"overall hit rate={overall_rate:.4f} "
+        f"(expected > {NFR_P_04_HIT_RATE_MIN}; "
         f"theoretical ~1.0 under Zipf 90/10 + L1_MAX_SIDS=500 + warm L2). "
         f"L1 hit={services.l1.hit_count}, L2 hit={counters.l2_hit}, "
         f"request_count={request_count}, internal_total={internal_total}"

@@ -3,6 +3,10 @@
   - <nav role="navigation"> + aria-label
   - 現在ページは aria-current="page"
 -#}
+{#-
+  T22-B (R2-N-3): audit_viewer は監査ログ閲覧専用のため、
+  Admin メニューを「Audit log」だけに限定する (ユーザ管理は非表示)。
+-#}
 {% set nav_items = [
   {"key": "search", "label": "Search", "icon": "search", "href": "/search"},
   {"key": "ask", "label": "Ask (LLM)", "icon": "smart_toy", "href": "/ask"},
@@ -11,6 +15,8 @@
 ] %}
 {% if current_user and current_user.is_admin %}
   {% set _ = nav_items.append({"key": "admin", "label": "Admin", "icon": "settings", "href": "/ui/admin/users"}) %}
+{% elif current_user and current_user.role == 'audit_viewer' %}
+  {% set _ = nav_items.append({"key": "admin", "label": "Audit log", "icon": "fact_check", "href": "/ui/admin/audit-log"}) %}
 {% endif %}
 
 <nav role="navigation" aria-label="メインナビゲーション" class="bg-surface fixed left-0 top-[64px] w-[280px] h-[calc(100vh-64px)] z-40 border-r border-outline-variant flex-col pt-4 hidden md:flex">

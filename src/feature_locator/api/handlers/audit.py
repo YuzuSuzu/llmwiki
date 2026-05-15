@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from feature_locator.api.cursor import CursorState, decode_cursor, encode_cursor
-from feature_locator.api.deps import get_audit_services, require_step_up
+from feature_locator.api.deps import get_audit_services, require_step_up_for_audit
 from feature_locator.api.schemas.audit import (
     AUDIT_DEFAULT_LIMIT,
     AUDIT_MAX_LIMIT,
@@ -31,10 +31,10 @@ def get_audit_log(
     from_audit_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=AUDIT_DEFAULT_LIMIT, ge=1, le=AUDIT_MAX_LIMIT),
     cursor: str | None = Query(default=None),
-    _: Any = Depends(require_step_up),
+    _: Any = Depends(require_step_up_for_audit),
     audit_services: AuditServices = Depends(get_audit_services),
 ) -> AuditListResponse:
-    """監査ログ閲覧 (admin + step-up MFA 必須)。"""
+    """監査ログ閲覧 (admin OR audit_viewer + step-up MFA 必須、T22-B)。"""
     offset = 0
     if cursor:
         state = decode_cursor(cursor)

@@ -65,6 +65,8 @@ dev = [
   "types-PyYAML>=6.0,<7.0",
   # T12 Phase 6: FastAPI TestClient (starlette が httpx を要求)
   "httpx>=0.27,<1.0",
+  # T22-D Round 3: Wilcoxon / BCa Bootstrap の SciPy 一致テスト (tests/unit/calibration/test_stats.py)
+  "scipy>=1.13,<2.0",
 ]
 
 [project.scripts]

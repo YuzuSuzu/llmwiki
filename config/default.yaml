@@ -5,18 +5,15 @@
 
 scan:
   target_roots:
-    - path: "C:\\work\\local"
-      label: "local-dev"
+    - path: "C:\\work\\stamp"
+      label: "stamp"
       backend: "local_fs"
-    - path: "\\\\10.100.100.100\\work"
-      label: "team-A-fileserver"
-      backend: "unc"
-    - path: "\\\\10.100.100.101\\work2"
-      label: "team-B-fileserver"
-      backend: "unc"
-    - path: "\\\\10.100.100.102\\project_archive"
-      label: "archive-2025"
-      backend: "unc"
+    - path: "C:\\work\\onecome"
+      label: "onecome"
+      backend: "local_fs"
+    - path: "E:\\漫画"
+      label: "manga"
+      backend: "local_fs"
 
   network:
     auth_mode: "domain_integrated"

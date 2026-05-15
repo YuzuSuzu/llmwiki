@@ -26,6 +26,20 @@ class UserStatus(StrEnum):
     DISABLED = "disabled"
 
 
+class UserRole(StrEnum):
+    """``users.role`` の列挙 (migration 0003 CHECK 制約と一致)。
+
+    T22-B (R2-N-3) で追加。``is_admin`` boolean との対応:
+        - ``ADMIN``: 既存 ``is_admin=1``。全機能利用可。
+        - ``AUDIT_VIEWER``: 監査ログ閲覧 + ユーザ一覧 read-only。書込操作は不可。
+        - ``GENERAL``: 既存 ``is_admin=0``。一般利用 (search/ask 等)。
+    """
+
+    ADMIN = "admin"
+    AUDIT_VIEWER = "audit_viewer"
+    GENERAL = "general"
+
+
 @dataclass(frozen=True)
 class User:
     """``users`` テーブル 1 行のドメインビュー。
@@ -36,6 +50,7 @@ class User:
         display_name: 表示名 (任意)。
         sid: Windows SID。``None`` は未マップ (全クエリで 403)。
         is_admin: ``True`` で管理者 (TOTP MFA 必須)。
+        role: ``UserRole`` (admin / audit_viewer / general)。
         status: ``UserStatus`` (active / disabled)。
         failed_attempts: 連続失敗回数。
         lockout_until: ロック解除予定時刻 (``None`` は未ロック)。
@@ -53,11 +68,22 @@ class User:
     lockout_until: datetime | None
     created_at: str
     updated_at: str
+    role: UserRole = UserRole.GENERAL
 
     @property
     def is_active(self) -> bool:
         """``status == active`` かを返す。"""
         return self.status == UserStatus.ACTIVE
+
+    @property
+    def can_view_audit(self) -> bool:
+        """audit_log 閲覧権限 (admin OR audit_viewer)。
+
+        T22-B (R2-N-3): admin から audit_log 閲覧権限を切り出し、
+        audit_viewer ロールにも許可する。書込系 (purge / user-add 等) は
+        引き続き ``is_admin`` で判定すること。
+        """
+        return self.is_admin or self.role == UserRole.AUDIT_VIEWER
 
 
 @dataclass(frozen=True)

@@ -706,6 +706,11 @@ def user_add(
     sid: str | None = typer.Option(None, "--sid", help="Windows SID"),
     display_name: str | None = typer.Option(None, "--display-name", help="表示名"),
     is_admin: bool = typer.Option(False, "--admin", help="管理者 (TOTP 必須)"),
+    role: str = typer.Option(
+        "general",
+        "--role",
+        help="ロール: admin / audit_viewer / general (T22-B)。--admin と --role admin は等価",
+    ),
     password: str | None = typer.Option(
         None, "--password", help="平文パスワード (省略時は対話入力)"
     ),
@@ -714,12 +719,30 @@ def user_add(
     ),
     db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
 ) -> None:
-    """ユーザを追加する (admin only)。"""
+    """ユーザを追加する (admin only)。
+
+    T22-B (R2-N-3): ``--role audit_viewer`` で監査担当ロールを付与できる。
+    ``--admin`` と ``--role admin`` は等価扱い (両者の整合性は service 側で検証)。
+    """
     import getpass
     import logging
 
     _ensure_basic_logging()
     logger = logging.getLogger(__name__)
+
+    # --admin と --role の整合 (--admin は --role admin と等価)。
+    if is_admin and role == "general":
+        role = "admin"
+    if role == "admin":
+        is_admin = True
+
+    valid_roles = {"admin", "audit_viewer", "general"}
+    if role not in valid_roles:
+        typer.echo(
+            f"user-add failed: invalid --role={role!r} (allowed: {sorted(valid_roles)})",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     if not password:
         pw1 = getpass.getpass("Password: ")
@@ -747,17 +770,24 @@ def user_add(
             is_admin=is_admin,
             sid=sid,
             lookup_sid=lookup_sid,
+            role=role,
         )
     except ValueError as exc:
         typer.echo(f"user-add failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
     typer.echo(f"created user_id={result.user_id} username={result.user.username}")
-    typer.echo(f"sid={_mask_sid(result.user.sid)} is_admin={result.user.is_admin}")
+    typer.echo(
+        f"sid={_mask_sid(result.user.sid)} role={result.user.role.value} "
+        f"is_admin={result.user.is_admin}"
+    )
     if result.totp_provisioning_uri:
         typer.echo("TOTP provisioning URI (register in authenticator):")
         typer.echo(result.totp_provisioning_uri)
-    logger.info("CLI user-add done", extra={"user_id": result.user_id})
+    logger.info(
+        "CLI user-add done",
+        extra={"user_id": result.user_id, "role": result.user.role.value},
+    )
 
 
 @app.command("user-list")
@@ -774,9 +804,10 @@ def user_list(
     service = UserAdminService.from_db_path(db_path)
     users = service.list_users(include_disabled=include_disabled)
 
+    # T22-B: role 列を表示 (admin / audit_viewer / general)。
     header = (
         f"{'username':<20} {'display_name':<24} {'sid':<24} "
-        f"{'admin':<5} {'status':<8} created_at"
+        f"{'role':<13} {'admin':<5} {'status':<8} created_at"
     )
     typer.echo(header)
     typer.echo("-" * len(header))
@@ -784,6 +815,7 @@ def user_list(
         typer.echo(
             f"{u.username:<20} {(u.display_name or ''):<24} "
             f"{_mask_sid(u.sid):<24} "
+            f"{u.role.value:<13} "
             f"{'yes' if u.is_admin else 'no':<5} "
             f"{u.status.value:<8} {u.created_at}"
         )

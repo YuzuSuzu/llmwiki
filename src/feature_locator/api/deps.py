@@ -135,11 +135,44 @@ def require_admin(request: Request) -> VerifiedSession:
     return session
 
 
+def require_audit_role(request: Request) -> VerifiedSession:
+    """admin OR audit_viewer ロール必須 (T22-B R2-N-3)。
+
+    監査ログ閲覧専用の認可ガード。admin から audit_log 閲覧権限を切り出し、
+    第三者監査担当 (CISO 室メンバ等) が admin 権限なしで監査ログを参照できる
+    ようにする。書込操作 (purge / user-add 等) は ``require_admin`` を使うこと。
+
+    Raises:
+        AccessDenied: ``user.is_admin`` が False かつ ``role != AUDIT_VIEWER``。
+    """
+    from feature_locator.api.schemas.errors import AccessDenied
+
+    session = get_verified_session(request)
+    if not session.user.can_view_audit:
+        raise AccessDenied("audit role required")
+    return session
+
+
 def require_step_up(request: Request) -> VerifiedSession:
     """admin + step-up MFA 完了必須 (NFR-S-05)。"""
     from feature_locator.api.schemas.errors import AccessDenied
 
     session = require_admin(request)
+    if session.session.step_up_verified_at is None:
+        raise AccessDenied("step-up MFA verification required")
+    return session
+
+
+def require_step_up_for_audit(request: Request) -> VerifiedSession:
+    """admin OR audit_viewer + step-up MFA 完了必須 (T22-B R2-N-3)。
+
+    監査ログ閲覧 API 専用の合成依存。``require_audit_role`` で audit 権限を
+    判定したうえで、step-up MFA (TOTP 再認証) が完了していることを要求する。
+    audit_viewer ロールも TOTP secret を保持する前提 (CLI で TOTP 必須化される)。
+    """
+    from feature_locator.api.schemas.errors import AccessDenied
+
+    session = require_audit_role(request)
     if session.session.step_up_verified_at is None:
         raise AccessDenied("step-up MFA verification required")
     return session
@@ -158,5 +191,7 @@ __all__ = [
     "get_user_admin_service",
     "get_verified_session",
     "require_admin",
+    "require_audit_role",
     "require_step_up",
+    "require_step_up_for_audit",
 ]

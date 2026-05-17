@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 
 from feature_locator.api.deps import (
-    get_acl_services,
     get_impact_service,
     get_verified_session,
 )
@@ -22,7 +21,6 @@ from feature_locator.api.schemas.similarity import (
     SimilarFeatureHit,
     SimilarFeatureResponse,
 )
-from feature_locator.application.acl_service import AclServices
 from feature_locator.application.impact_service import ImpactAnalysisService
 
 logger = logging.getLogger(__name__)
@@ -80,19 +78,20 @@ def impact_analysis(
     feature_id: int = Query(..., ge=1),
     verified: Any = Depends(get_verified_session),
     impact_service: ImpactAnalysisService = Depends(get_impact_service),
-    acl_services: AclServices = Depends(get_acl_services),
 ) -> ImpactAnalysisResponse:
     """影響範囲調査 (FR-29)。
 
     NFR-S-10 visibility filter:
         ``requesting_sid`` を渡し、類似計算前に ACL 絞り込みを行う。
+
+    Note:
+        ``impact_service`` には ``AppContainer`` 構築時に ``AclQueryService``
+        が DI 済 (``api/app.py::_build_container``)。並列リクエスト間で
+        共有される singleton インスタンスのため、ハンドラ内で
+        ``impact_service._acl`` を書き換えてはならない (T24-K race fix)。
     """
     if verified.user.sid is None:
         raise AccessDenied("user sid is not mapped")
-
-    # impact_service は内部で AclQueryService を呼ぶ
-    # → コンテナの acl_query_service を渡せるよう wrapper を用意する
-    impact_service._acl = acl_services.query_service  # type: ignore[attr-defined]
 
     try:
         report = impact_service.analyze(

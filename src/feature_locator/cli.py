@@ -9,6 +9,7 @@ Phase 0 ではサブコマンドのシグネチャだけ登録し、本体はす
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
@@ -572,13 +573,424 @@ def update_wiki(
 # -----------------------------------------------------------------------------
 # 検索系
 # -----------------------------------------------------------------------------
+#: ``search-feature`` CLI のページサイズ既定 (api スキーマと整合)。
+SEARCH_FEATURE_DEFAULT_LIMIT: int = 20
+#: ``search-feature`` CLI のページサイズ上限 (api スキーマと整合)。
+SEARCH_FEATURE_MAX_LIMIT: int = 100
+#: ``--query`` の最大長 (DoS 防止、api スキーマと整合)。
+SEARCH_FEATURE_MAX_QUERY_LEN: int = 512
+
+
+class _SearchFeatureAuthError(Exception):
+    """``search-feature`` の OBO 認可 / SID 解決失敗を表す内部例外。
+
+    CLI ハンドラ側で捕捉して ``typer.Exit(code=2)`` に変換する。
+    typer 依存を取り除き、ヘルパを単体テスト可能にするため独自例外を使う。
+    """
+
+
+def _validate_search_args(
+    query: str, *, limit: int, offset: int, user: str | None, sid: str | None
+) -> None:
+    """入力値バリデーション。問題があれば ``_SearchFeatureAuthError`` を送出。
+
+    Args:
+        query: 検索語。
+        limit: ページサイズ。
+        offset: ページング offset。
+        user: ``--user`` 値。
+        sid: ``--sid`` 値。
+
+    Raises:
+        _SearchFeatureAuthError: 入力が不正な場合。
+    """
+    if not query or not query.strip():
+        raise _SearchFeatureAuthError("query must not be empty")
+    if len(query) > SEARCH_FEATURE_MAX_QUERY_LEN:
+        raise _SearchFeatureAuthError(
+            f"query exceeds {SEARCH_FEATURE_MAX_QUERY_LEN} chars"
+        )
+    if limit < 1 or limit > SEARCH_FEATURE_MAX_LIMIT:
+        raise _SearchFeatureAuthError(
+            f"--limit must be in [1, {SEARCH_FEATURE_MAX_LIMIT}]"
+        )
+    if offset < 0:
+        raise _SearchFeatureAuthError("--offset must be >= 0")
+    if user is not None and sid is not None:
+        raise _SearchFeatureAuthError(
+            "--user and --sid are mutually exclusive"
+        )
+
+
+@dataclass(frozen=True)
+class _ObOResolution:
+    """OBO 解決結果 (admin user id + target user id + target SID)。"""
+
+    admin_user_id: int
+    target_user_id: int
+    target_sid: str
+
+
+def _resolve_obo_requesting_sid(
+    *,
+    target_username: str,
+    admin_sid: str | None,
+    db_path: Path | None,
+) -> _ObOResolution:
+    """OBO 認可検証 + 対象ユーザ SID 解決 (Round 1 抽出ヘルパ、Round 2 拡張)。
+
+    SECURITY (PoC workaround):
+        本実装は ``admin_sid`` の自己申告値を DB 上 ``users.is_admin=True`` と
+        突合するのみで、呼び出しプロセスが本当にその SID のトークンを保有
+        しているかは検証しない。本番運用では ``OpenProcessToken`` →
+        ``GetTokenInformation`` で Windows トークンから実 SID を取得し
+        ``admin_sid`` と一致するか検証すべき (NFR-S-04 / FR-18)。
+        本 CLI は信頼境界 (admin オペレータの対話セッション) 内で動かす
+        前提とする。
+
+    Args:
+        target_username: ``--user`` で指定された OBO 実行対象ユーザ名。
+        admin_sid: 呼出者 (admin) の SID。``None`` で env ``FL_ADMIN_SID``
+            にフォールバック。
+        db_path: DB ファイルパス上書き (``None`` で既定)。
+
+    Returns:
+        ``_ObOResolution`` (admin user_id / target user_id / target sid)。
+        audit_log への記録に user_id を渡すため値オブジェクトで返す。
+
+    Raises:
+        _SearchFeatureAuthError: admin_sid 未指定、admin 検証失敗、
+            target user 未存在、target user SID 未マップ のいずれか。
+    """
+    import os
+
+    from feature_locator.application.admin.user_admin_service import (
+        UserAdminService,
+    )
+
+    admin_sid_value = admin_sid or os.environ.get("FL_ADMIN_SID")
+    if not admin_sid_value:
+        raise _SearchFeatureAuthError(
+            "--user requires --admin-sid (or FL_ADMIN_SID env)"
+        )
+
+    # Round 2 R2-D-1: cli → db.raw 直接呼びを廃止し、application 層 (T24-B で
+    # 追加した ``find_admin_by_sid`` / ``get_user_by_username``) 経由で
+    # ユーザを引く。これにより「application は CLI と Web API が共有する
+    # 唯一のユースケース層」規約 (Hexagonal) を維持する。
+    admin_service = UserAdminService.from_db_path(db_path)
+    admin_user = admin_service.find_admin_by_sid(admin_sid_value)
+    if admin_user is None:
+        raise _SearchFeatureAuthError(
+            "OBO authorization failed (admin SID not found or not admin)"
+        )
+
+    # Round 3 R3-D-3: list_users 線形検索を排除、index 付き lookup を使う。
+    target_user = admin_service.get_user_by_username(target_username)
+    if target_user is None:
+        raise _SearchFeatureAuthError(
+            f"target user not found: {target_username}"
+        )
+    if target_user.sid is None:
+        raise _SearchFeatureAuthError(
+            f"target user has no mapped SID: {target_username}"
+        )
+    return _ObOResolution(
+        admin_user_id=admin_user.user_id,
+        target_user_id=target_user.user_id,
+        target_sid=target_user.sid,
+    )
+
+
+def _record_search_audit_event(
+    *,
+    db_path: Path | None,
+    actor_user_id: int | None,
+    query: str,
+    target_user: str | None,
+    target_sid: str | None,
+    allowed: bool,
+    hit_count: int,
+) -> None:
+    """``search-feature`` 実行の監査ログを best-effort で記録する (NFR-S-13)。
+
+    OBO 経路 (``--user`` 指定) のみ記録する。通常 CLI 検索は audit_log を
+    肥大化させるため対象外 (Web API も AuditMiddleware が path 推論で
+    sampling/skip するため、CLI も同様の sampling 方針)。
+
+    R2-D-2: actor_user_id は admin (呼出者) を入れる。target は metadata。
+    Web API の ``obo_call`` は schema 制約に未登録 (CHECK 制約) のため、
+    action は ``search`` を使い metadata に ``{"obo": True, ...}`` を入れる。
+
+    エラーは握り潰す (audit 失敗が CLI を落とさない、NFR-R-01)。
+
+    Args:
+        db_path: DB ファイルパス上書き。
+        actor_user_id: 監査ログに記録する actor (admin) の ``user_id``。
+        query: 検索クエリ平文 (内部で sha256 化される、NFR-S-14)。
+        target_user: OBO 対象 username。
+        target_sid: OBO 対象 SID (マスク済を metadata に入れる)。
+        allowed: 検索が成功したか (検索内部エラー時 False)。
+        hit_count: ヒット件数。
+    """
+    import logging
+
+    audit_logger = logging.getLogger(__name__)
+    try:
+        from feature_locator.application.audit_service import (
+            audit_services_from_db_path,
+        )
+
+        services = audit_services_from_db_path(db_path)
+        services.audit_service.record_event(
+            action="search",
+            user_id=actor_user_id,
+            resource_type="feature",
+            resource_id=None,
+            allowed=allowed,
+            query=query,
+            metadata={
+                "source": "cli.search-feature",
+                "obo": True,
+                "target_user": target_user,
+                "target_sid_mask": _mask_sid(target_sid),
+                "hit_count": int(hit_count),
+            },
+        )
+    except Exception as exc:
+        # NFR-R-01: audit 記録失敗で本処理を落とさない (best-effort)。
+        # BLE001 抑制は不要 (現行 ruff select に BLE 系は含まれない)。
+        audit_logger.warning(
+            "search-feature: audit recording skipped",
+            extra={"error_type": type(exc).__name__, "error": str(exc)[:160]},
+        )
+
+
 @app.command("search-feature")
 def search_feature(
-    query: str = typer.Argument(..., help="検索クエリ"),
-    user: str | None = typer.Option(None, "--user", help="OBO 実行ユーザ (admin only)"),
+    query: str = typer.Argument(..., help="検索クエリ (1-512 文字)"),
+    user: str | None = typer.Option(
+        None,
+        "--user",
+        help=(
+            "OBO (On-Behalf-Of) 実行ユーザ名 (admin only)。"
+            "指定時は --admin-sid (or FL_ADMIN_SID) で呼出者が "
+            "admin であることを証明する必要がある (FR-18)。"
+        ),
+    ),
+    sid: str | None = typer.Option(
+        None,
+        "--sid",
+        help=(
+            "requesting_sid を直接指定する (NFR-S-10 visibility filter)。"
+            "--user と排他。未指定なら filter 無効 (= 全件可視)。"
+        ),
+    ),
+    admin_sid: str | None = typer.Option(
+        None,
+        "--admin-sid",
+        help=(
+            "--user 指定時の OBO 認可用: 呼出者 (admin) 自身の SID。"
+            "省略時は環境変数 FL_ADMIN_SID から取得。"
+        ),
+    ),
+    limit: int = typer.Option(
+        SEARCH_FEATURE_DEFAULT_LIMIT,
+        "--limit",
+        help=f"ページサイズ (1-{SEARCH_FEATURE_MAX_LIMIT})",
+    ),
+    offset: int = typer.Option(
+        0, "--offset", help="ページング offset (>=0)"
+    ),
+    db_path: Path | None = typer.Option(
+        None, "--db", help="DB ファイルパス上書き"
+    ),
 ) -> None:
-    """機能検索 (/search-feature 相当)。"""
-    raise NotImplementedError("CLI: search-feature は Phase 6 (T12) で実装する")
+    """機能検索 (/search-feature 相当、T24-B)。
+
+    Notes:
+        - Web API ``GET /search-feature`` と同等。SearchService を直接呼ぶ。
+        - NFR-S-10: ``--sid`` 指定で ACL visibility filter を適用する。
+        - FR-18 OBO: ``--user <username>`` 指定時は ``--admin-sid`` で呼出者が
+          admin であることを検証する (PoC workaround、本番では OS レベル
+          Windows token 検証を導入予定。``_resolve_obo_requesting_sid``
+          の docstring 参照)。
+        - 出力は単一行 JSON (機械可読、stdout)。診断ログは stderr。
+        - 終了コード: 0=成功 (0 件含む), 1=検索/ACL 内部エラー,
+          2=引数/認可エラー。
+
+    SECURITY:
+        - ``--admin-sid`` は shell history (PowerShell ``Get-History`` 等) に
+          残るため、本番運用では ``FL_ADMIN_SID`` 環境変数経由を推奨する。
+        - query 平文は audit_log に保存されない (内部で sha256 化、
+          NFR-S-14)。stdout には echo されるため CLI ログ取得側で
+          機密扱いの query は redirect 抑制すること。
+        - latency_ms には ``total_matching`` の再走査時間も含むため、
+          ``search`` 単体より大きい値になることがある (MVP 計測仕様)。
+    """
+    import asyncio
+    import json
+    import logging
+    import time
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    # ---- 入力バリデーション (早期 return / ガード節) -----------------
+    try:
+        _validate_search_args(
+            query, limit=limit, offset=offset, user=user, sid=sid
+        )
+    except _SearchFeatureAuthError as exc:
+        typer.echo(f"search-feature: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    # ---- requesting SID 解決 -------------------------------------------
+    requesting_sid: str | None = sid
+    obo_resolution: _ObOResolution | None = None
+    if user is not None:
+        try:
+            obo_resolution = _resolve_obo_requesting_sid(
+                target_username=user, admin_sid=admin_sid, db_path=db_path
+            )
+        except _SearchFeatureAuthError as exc:
+            logger.warning(
+                "search-feature: OBO authorization failed",
+                extra={"target_user": user, "reason": str(exc)},
+            )
+            typer.echo(f"search-feature: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        requesting_sid = obo_resolution.target_sid
+        logger.info(
+            "search-feature: OBO call",
+            extra={
+                "target_user": user,
+                "target_sid": _mask_sid(requesting_sid),
+            },
+        )
+
+    # ---- visible file_ids (ACL filter) ----------------------------------
+    visible: set[int] | None = None
+    if requesting_sid is not None:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from feature_locator.application.acl_service import (
+            acl_services_from_db_path,
+        )
+        from feature_locator.infrastructure.cache.acl_cache_orchestrator import (
+            AclResolutionError,
+        )
+
+        acl_services = acl_services_from_db_path(
+            str(db_path) if db_path else None
+        )
+        try:
+            visible = asyncio.run(
+                acl_services.query_service.get_visible_file_ids(requesting_sid)
+            )
+        except ValueError as exc:
+            # sid 空文字等 (上で弾いているが防御的)
+            typer.echo(f"search-feature: invalid sid: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        except (AclResolutionError, SQLAlchemyError, OSError) as exc:
+            # NFR-S-12 Fail Closed: 解決失敗時は検索を中止 (権限不明の結果を返さない)
+            logger.error(
+                "search-feature: ACL resolution failed (fail-closed)",
+                extra={
+                    "sid": _mask_sid(requesting_sid),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:200],
+                },
+            )
+            typer.echo(
+                f"search-feature: ACL resolution failed: {exc}", err=True
+            )
+            raise typer.Exit(code=1) from exc
+
+    # ---- 検索本体 -------------------------------------------------------
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from feature_locator.application.search.search_service import (
+        search_service_from_db_path,
+    )
+
+    service = search_service_from_db_path(db_path)
+    t0 = time.perf_counter()
+    try:
+        hits = service.search(
+            query, limit=limit, offset=offset, visible_file_ids=visible
+        )
+        total = service.total_matching(query, visible_file_ids=visible)
+    except (SQLAlchemyError, OSError, RuntimeError) as exc:
+        logger.error(
+            "search-feature: search failed",
+            extra={"error_type": type(exc).__name__, "error": str(exc)[:200]},
+        )
+        # NFR-S-13: OBO 経路では失敗も audit に残す (admin の権限濫用検知用)。
+        if obo_resolution is not None:
+            _record_search_audit_event(
+                db_path=db_path,
+                actor_user_id=obo_resolution.admin_user_id,
+                query=query,
+                target_user=user,
+                target_sid=obo_resolution.target_sid,
+                allowed=False,
+                hit_count=0,
+            )
+        typer.echo(f"search-feature: search failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    # ---- audit_log 記録 (OBO 経路のみ、NFR-S-13) -----------------------
+    if obo_resolution is not None:
+        _record_search_audit_event(
+            db_path=db_path,
+            actor_user_id=obo_resolution.admin_user_id,
+            query=query,
+            target_user=user,
+            target_sid=obo_resolution.target_sid,
+            allowed=True,
+            hit_count=len(hits),
+        )
+
+    # next_offset (機械可読、cursor を直接持たない CLI 用)
+    next_offset: int | None = None
+    if (offset + len(hits)) < total:
+        next_offset = offset + len(hits)
+
+    payload: dict[str, object] = {
+        "query": query,
+        "count": len(hits),
+        "total_estimated": int(total),
+        "limit": limit,
+        "offset": offset,
+        "next_offset": next_offset,
+        "latency_ms": latency_ms,
+        "obo": user is not None,
+        "sid_applied": requesting_sid is not None,
+        "hits": [
+            {
+                "feature_id": h.feature_id,
+                "canonical_name": h.canonical_name,
+                "score": h.score,
+                "file_count": h.file_count,
+                "project_labels": list(h.project_labels),
+                "snippet": h.snippet,
+            }
+            for h in hits
+        ],
+    }
+    logger.info(
+        "search-feature: done",
+        extra={
+            "query_len": len(query),
+            "count": len(hits),
+            "total_estimated": int(total),
+            "latency_ms": latency_ms,
+            "obo": user is not None,
+        },
+    )
+    typer.echo(json.dumps(payload, ensure_ascii=False))
 
 
 @app.command("similar-features")

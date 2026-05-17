@@ -139,3 +139,84 @@ def test_reset_totp_unknown_raises(admin_service: UserAdminService) -> None:
     """未知ユーザの reset_totp は LookupError。"""
     with pytest.raises(LookupError):
         admin_service.reset_totp("ghost")
+
+
+# ---- T24-B: find_admin_by_sid (CLI OBO 認可検証用) ----
+
+
+def test_find_admin_by_sid_returns_admin(
+    admin_service: UserAdminService,
+) -> None:
+    """admin として登録された SID は admin user を返す。"""
+    admin_service.add_user(
+        "root", password="pw", sid="S-1-5-21-ADMIN-1", is_admin=True
+    )
+    found = admin_service.find_admin_by_sid("S-1-5-21-ADMIN-1")
+    assert found is not None
+    assert found.username == "root"
+    assert found.is_admin is True
+
+
+def test_find_admin_by_sid_rejects_non_admin(
+    admin_service: UserAdminService,
+) -> None:
+    """非 admin の SID は None。"""
+    admin_service.add_user(
+        "guest", password="pw", sid="S-1-5-21-GUEST-1", is_admin=False
+    )
+    assert admin_service.find_admin_by_sid("S-1-5-21-GUEST-1") is None
+
+
+def test_find_admin_by_sid_unknown_returns_none(
+    admin_service: UserAdminService,
+) -> None:
+    """未登録 SID は None。"""
+    assert admin_service.find_admin_by_sid("S-1-5-21-UNKNOWN") is None
+
+
+def test_find_admin_by_sid_empty_returns_none(
+    admin_service: UserAdminService,
+) -> None:
+    """空文字 SID は None (防御的)。"""
+    assert admin_service.find_admin_by_sid("") is None
+
+
+def test_find_admin_by_sid_excludes_disabled(
+    admin_service: UserAdminService,
+) -> None:
+    """disabled な admin SID は None (active のみ照合)。"""
+    admin_service.add_user(
+        "former_admin",
+        password="pw",
+        sid="S-1-5-21-FORMER-1",
+        is_admin=True,
+    )
+    assert admin_service.disable_user("former_admin") is True
+    assert admin_service.find_admin_by_sid("S-1-5-21-FORMER-1") is None
+
+
+def test_get_user_by_username_returns_user(
+    admin_service: UserAdminService,
+) -> None:
+    """``get_user_by_username``: 既存 username を引ける (T24-B)。"""
+    admin_service.add_user(
+        "dave", password="pw", sid="S-1-5-21-DAVE-1", is_admin=False
+    )
+    user = admin_service.get_user_by_username("dave")
+    assert user is not None
+    assert user.username == "dave"
+    assert user.sid == "S-1-5-21-DAVE-1"
+
+
+def test_get_user_by_username_unknown_returns_none(
+    admin_service: UserAdminService,
+) -> None:
+    """``get_user_by_username``: 未知 username は None。"""
+    assert admin_service.get_user_by_username("nobody") is None
+
+
+def test_get_user_by_username_empty_returns_none(
+    admin_service: UserAdminService,
+) -> None:
+    """``get_user_by_username``: 空文字は None (防御的)。"""
+    assert admin_service.get_user_by_username("") is None

@@ -268,6 +268,48 @@ class UserAdminService:
             self._engine, include_disabled=include_disabled
         )
 
+    def get_user_by_username(self, username: str) -> User | None:
+        """username で User を引く (CLI OBO target 解決用、T24-B)。
+
+        Args:
+            username: 検索対象 username。
+
+        Returns:
+            User があれば返す。なければ None。disabled も含む生 lookup。
+        """
+        if not username:
+            return None
+        return self._users.get_user_by_username(username)
+
+    def find_admin_by_sid(self, sid: str) -> User | None:
+        """指定 SID を持つ ``is_admin=True`` の active User を返す (T24-B)。
+
+        OBO (On-Behalf-Of) CLI 経路の admin 認可検証に使う。
+
+        SECURITY:
+            本メソッドは「DB 上 admin として登録された SID か」を判定する
+            のみで、呼出プロセスが本当にその SID のトークンを保有して
+            いるかは検証しない (CLI 信頼境界での自己申告)。本番運用では
+            ``OpenProcessToken`` で OS トークンから実 SID を取得し、本値
+            と一致するか上位レイヤで検証することを推奨する (FR-18 強化)。
+
+        Args:
+            sid: 検索対象 SID。
+
+        Returns:
+            該当 admin (active) が居れば ``User``、無ければ ``None``。
+        """
+        if not sid:
+            return None
+        # 専用 index 付き lookup は users_repo に未実装のため、active 一覧
+        # を線形検索する (admin 件数 << 100 を想定、PoC レベルで十分速い)。
+        for user in self._admin_gw.list_users(
+            self._engine, include_disabled=False
+        ):
+            if user.sid == sid and user.is_admin:
+                return user
+        return None
+
     def disable_user(self, username: str) -> bool:
         """ユーザを無効化する。
 

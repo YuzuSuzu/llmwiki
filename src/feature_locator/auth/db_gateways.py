@@ -19,7 +19,7 @@ Protocol を SQLAlchemy + ``db.raw`` で実装する glue 層。
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy.engine import Engine
 
@@ -32,15 +32,38 @@ from feature_locator.domain.models.auth import Session, User, UserRole, UserStat
 logger = logging.getLogger(__name__)
 
 
+def _parse_utc_iso(value: str) -> datetime:
+    """ISO8601 文字列を **tz-aware UTC** datetime に復元する (T24-D)。
+
+    旧コードは ``Clock.now()`` が tz-naive UTC を返していたため、DB に
+    ``2026-05-17T12:00:00`` (オフセット無し) で保存された row が存在し得る。
+    T24-D 以降 ``Clock.now()`` は aware UTC を返すので、aware 同士の比較で
+    ``TypeError`` を回避するため、復元時に naive を **UTC として** aware 化する。
+
+    Args:
+        value: ISO8601 文字列 (オフセット有無いずれも可)。
+
+    Returns:
+        tz-aware UTC datetime。
+    """
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        # 旧 row (オフセット無し) は naive UTC として保存されている前提
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def _record_to_user(rec: UserRecord) -> User:
     """``UserRecord`` → ``User`` (ドメイン) 変換。
 
     T22-B (R2-N-3): ``role`` 列を ``UserRole`` Enum に変換する。未知の値が
     入っていた場合は安全側 (``GENERAL``) にフォールバックする。
+
+    T24-D: ``lockout_until`` を tz-aware UTC で復元する (Clock との比較互換)。
     """
     lockout_dt: datetime | None = None
     if rec.lockout_until:
-        lockout_dt = datetime.fromisoformat(rec.lockout_until)
+        lockout_dt = _parse_utc_iso(rec.lockout_until)
     try:
         role = UserRole(rec.role)
     except ValueError:
@@ -65,19 +88,22 @@ def _record_to_user(rec: UserRecord) -> User:
 
 
 def _record_to_session(rec: SessionRecord) -> Session:
-    """``SessionRecord`` → ``Session`` (ドメイン) 変換。"""
+    """``SessionRecord`` → ``Session`` (ドメイン) 変換。
+
+    T24-D: 日時列を tz-aware UTC で復元する (Clock との比較互換)。
+    """
     return Session(
         session_id=rec.session_id,
         user_id=rec.user_id,
         token_hash=rec.token_hash,
         csrf_token_hash=rec.csrf_token_hash,
-        expires_at=datetime.fromisoformat(rec.expires_at),
-        last_totp_at=datetime.fromisoformat(rec.last_totp_at)
-        if rec.last_totp_at
-        else None,
-        step_up_verified_at=datetime.fromisoformat(rec.step_up_verified_at)
-        if rec.step_up_verified_at
-        else None,
+        expires_at=_parse_utc_iso(rec.expires_at),
+        last_totp_at=_parse_utc_iso(rec.last_totp_at) if rec.last_totp_at else None,
+        step_up_verified_at=(
+            _parse_utc_iso(rec.step_up_verified_at)
+            if rec.step_up_verified_at
+            else None
+        ),
         ip_address=rec.ip_address,
         user_agent=rec.user_agent,
         created_at=rec.created_at,

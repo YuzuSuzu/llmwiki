@@ -67,6 +67,10 @@ dev = [
   "httpx>=0.27,<1.0",
   # T22-D Round 3: Wilcoxon / BCa Bootstrap の SciPy 一致テスト (tests/unit/calibration/test_stats.py)
   "scipy>=1.13,<2.0",
+  # T24-D: 外部 authenticator (Google Authenticator 等) との TOTP 相互運用回帰テスト用
+  "pyotp>=2.9,<3.0",
+  # T24-D: Windows では IANA tz データが OS 同梱されないため zoneinfo 用 backport
+  "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.scripts]

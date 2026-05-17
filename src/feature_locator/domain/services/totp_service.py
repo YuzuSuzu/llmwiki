@@ -17,15 +17,45 @@
 from __future__ import annotations
 
 import base64
+import calendar
 import hashlib
 import hmac
 import logging
 import secrets
 import struct
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_posix_seconds(now: datetime) -> int:
+    """``datetime`` を **常に UTC として扱い** POSIX 秒に変換する (T24-D)。
+
+    Python の ``datetime.timestamp()`` は tz-naive datetime を
+    「ローカルタイム」として解釈してしまう (POSIX 仕様)。サーバが JST
+    (UTC+9) の Windows 上で動く場合、naive UTC を渡すと POSIX 秒が
+    9 時間ずれ、外部 authenticator アプリ (Google Authenticator 等) が
+    生成する正しい TOTP コードが恒久的に拒否される。
+
+    本関数は防御コードとして:
+        - tz-aware: ``astimezone(UTC).timestamp()`` で UTC 起点の POSIX 秒
+        - tz-naive: ``calendar.timegm(utctimetuple())`` で
+                    「naive を UTC とみなした」POSIX 秒
+    のいずれにも一致する整数秒を返す。これにより上流 ``Clock`` 実装が
+    aware / naive どちらでも (テスト Fake 含め) 同じ結果になる。
+
+    Args:
+        now: 現在時刻 (UTC を意図したもの)。
+
+    Returns:
+        UTC エポック秒 (整数)。
+    """
+    if now.tzinfo is None:
+        # naive datetime を「UTC として」秒変換する (calendar.timegm は UTC 前提)
+        return calendar.timegm(now.utctimetuple())
+    # aware: UTC に正規化してから POSIX 秒を取る
+    return int(now.astimezone(UTC).timestamp())
 
 #: TOTP secret のバイト長 (RFC 4226 推奨 160bit)
 _SECRET_BYTES: int = 20
@@ -98,12 +128,14 @@ class TotpService:
 
         Args:
             secret: Base32 secret。
-            now: 評価時刻 (UTC 想定)。
+            now: 評価時刻 (UTC 想定。tz-aware/naive 双方を受け付け、
+                naive は **UTC として解釈** する)。
 
         Returns:
             ``digits`` 桁の数字文字列。
         """
-        timestamp = int(now.timestamp())
+        # T24-D: tz-naive datetime の timestamp() ローカル解釈ズレを回避
+        timestamp = _utc_posix_seconds(now)
         counter = timestamp // self._step_seconds
         return self._compute_code(self._decode_secret(secret), counter)
 
@@ -120,7 +152,8 @@ class TotpService:
         Args:
             secret: Base32 secret。
             code: ユーザ提示コード (6 桁数字文字列)。
-            now: 評価時刻 (UTC 想定)。
+            now: 評価時刻 (UTC 想定。tz-aware/naive 双方を受け付け、
+                naive は **UTC として解釈** する)。
             window: ±N step まで許容 (clock drift 吸収)。
 
         Returns:
@@ -136,7 +169,8 @@ class TotpService:
         except ValueError:
             return False
 
-        timestamp = int(now.timestamp())
+        # T24-D: tz-naive datetime の timestamp() ローカル解釈ズレを回避
+        timestamp = _utc_posix_seconds(now)
         counter = timestamp // self._step_seconds
         for delta in range(-window, window + 1):
             candidate = self._compute_code(key, counter + delta)

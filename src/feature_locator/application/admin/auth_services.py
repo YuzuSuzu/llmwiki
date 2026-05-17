@@ -55,12 +55,21 @@ def _default_totp_secret_storage() -> TotpSecretStorage:
 
 
 class _UtcClock:
-    """``datetime.utcnow`` ベースの ``Clock`` Port 実装 (本番用)。"""
+    """``datetime.now(UTC)`` ベースの ``Clock`` Port 実装 (本番用)。
+
+    T24-D / Issue #2:
+        以前は ``datetime.now(UTC).replace(tzinfo=None)`` で tz-naive UTC を
+        返していたが、tz-naive datetime の ``.timestamp()`` は POSIX 仕様で
+        「ローカルタイムとして解釈」されるため、JST 環境では UTC ベースの
+        外部 authenticator アプリの TOTP コードが 9 時間ずれて常に拒否される
+        不具合 (totp_invalid) を引き起こしていた。
+        本実装は **tz-aware UTC** を返す。下流 (TotpService 等) も
+        defensive に aware/naive 双方を UTC 解釈する。
+    """
 
     def now(self) -> datetime:
-        """現在時刻を UTC (tz-naive) で返す。"""
-        # tz 比較で違反しないよう naive UTC を返す
-        return datetime.now(UTC).replace(tzinfo=None)
+        """現在時刻を **tz-aware UTC** で返す (T24-D fix)。"""
+        return datetime.now(UTC)
 
     def monotonic(self) -> float:
         """単調増加クロック (秒)。"""

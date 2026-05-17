@@ -196,9 +196,10 @@ def current_totp_code(ctx: E2EContext) -> str:
     """admin の現在 TOTP code を生成する (login + step-up 用)。
 
     Notes:
-        本番 ``_UtcClock`` が naive UTC を返すため、生成側も naive UTC で
-        統一する。aware datetime を渡すと ``timestamp()`` 値がずれて
-        verify_code が常に失敗するので注意。
+        T24-D 以降、本番 ``_UtcClock`` は **tz-aware UTC** を返す。
+        ``TotpService`` は ``_utc_posix_seconds`` で aware/naive 双方を
+        UTC として正規化するため、生成側は ``clock.now()`` を素直に渡せば
+        外部 authenticator アプリ (Google Authenticator 等) と一致する。
 
     Raises:
         RuntimeError: ``seed_users`` 未呼出 / admin 未生成。
@@ -207,7 +208,7 @@ def current_totp_code(ctx: E2EContext) -> str:
     if not secret:
         raise RuntimeError("seed_users(ctx) を先に呼んで admin を生成してください")
     totp = ctx.container.auth_services.totp_service
-    # AuthServices._UtcClock と同じ naive UTC を使う
+    # AuthServices._UtcClock (T24-D 以降は tz-aware UTC) と同じ瞬間で生成
     return totp.generate_code(secret, now=ctx.container.auth_services.clock.now())
 
 

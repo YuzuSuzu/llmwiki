@@ -18,6 +18,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 
 logger = logging.getLogger(__name__)
@@ -62,9 +64,27 @@ def _score(name: str, query: str) -> float:
 class SearchService:
     """機能検索 (canonical_name LIKE + ACL フィルタ)。"""
 
-    def __init__(self, *, db_path: str | None = None) -> None:
-        """初期化。"""
+    def __init__(
+        self,
+        *,
+        db_path: str | None = None,
+        engine: Engine | None = None,
+    ) -> None:
+        """初期化。
+
+        Args:
+            db_path: 上書き DB パス。``None`` なら環境変数 / 既定。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` の場合は
+                ``search`` / ``total_matching`` 内で都度生成 (従来動作)。
+                AppContainer / orchestrator から共有 engine を注入することで
+                毎リクエスト生成を解消する。
+        """
         self._db_path = db_path or get_default_db_path()
+        self._engine = engine
+
+    def _resolve_engine(self) -> Engine:
+        """共有 engine が無い場合のみ ``create_app_engine`` を呼ぶ (T24-M)。"""
+        return self._engine if self._engine is not None else create_app_engine(self._db_path)
 
     def search(
         self,
@@ -87,7 +107,7 @@ class SearchService:
         """
         if not query:
             return []
-        engine = create_app_engine(self._db_path)
+        engine = self._resolve_engine()
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )
@@ -136,7 +156,7 @@ class SearchService:
         """総一致件数 (cursor pagination の表示用、ACL 反映)。"""
         if not query:
             return 0
-        engine = create_app_engine(self._db_path)
+        engine = self._resolve_engine()
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )
@@ -163,9 +183,24 @@ def search_service_from_db_path(
     return SearchService(db_path=path)
 
 
+def search_service_from_engine(
+    engine: Engine,
+    *,
+    db_path: str | Path | None = None,
+) -> SearchService:
+    """共有 ``Engine`` から ``SearchService`` を生成する (T24-M)。
+
+    AppContainer / orchestrator がコネクションプールを共有するために
+    使う。``db_path`` はログ表示用に保持される (任意)。
+    """
+    path = str(db_path) if db_path is not None else get_default_db_path()
+    return SearchService(db_path=path, engine=engine)
+
+
 __all__ = [
     "PER_FEATURE_FILE_LIMIT",
     "FeatureHit",
     "SearchService",
     "search_service_from_db_path",
+    "search_service_from_engine",
 ]

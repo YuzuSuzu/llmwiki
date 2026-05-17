@@ -35,6 +35,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.domain.models.similarity import (
@@ -143,6 +145,7 @@ class SimilarityService:
         edit_distance_index: EditDistanceIndex | None = None,
         naming_scorer: NamingScorer | None = None,
         dict_path: Path | None = None,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -152,6 +155,7 @@ class SimilarityService:
             edit_distance_index: 注入する ``EditDistanceIndex`` (テスト用)。
             naming_scorer: 注入する ``NamingScorer`` (テスト用)。
             dict_path: 辞書 YAML 上書き。``None`` なら DEFAULT_DICT_PATH。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` なら従来動作。
         """
         self._config = config
         self._db_path = db_path or get_default_db_path()
@@ -164,6 +168,7 @@ class SimilarityService:
             if naming_scorer is not None
             else NamingScorer.from_dict_path(self._dict_path)
         )
+        self._engine = engine
 
     @classmethod
     def from_config_path(
@@ -172,6 +177,27 @@ class SimilarityService:
         """YAML パスから ``SimilarityService`` を生成する。"""
         cfg = load_config(Path(config_path))
         return cls(cfg, db_path=db_path)
+
+    @classmethod
+    def from_engine(
+        cls,
+        config: Config,
+        engine: Engine,
+        *,
+        db_path: str | None = None,
+        edit_distance_index: EditDistanceIndex | None = None,
+        naming_scorer: NamingScorer | None = None,
+        dict_path: Path | None = None,
+    ) -> SimilarityService:
+        """共有 ``Engine`` から ``SimilarityService`` を生成する (T24-M)。"""
+        return cls(
+            config,
+            db_path=db_path,
+            edit_distance_index=edit_distance_index,
+            naming_scorer=naming_scorer,
+            dict_path=dict_path,
+            engine=engine,
+        )
 
     def run_once(self) -> SimilarityReport:
         """1 サイクル分の事前計算を実行する。
@@ -182,7 +208,8 @@ class SimilarityService:
         run_id = _make_run_id()
         report = SimilarityReport(run_id=run_id)
 
-        engine = create_app_engine(self._db_path)
+        # T24-M: 共有 engine 優先
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )

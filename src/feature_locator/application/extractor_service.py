@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.domain.models.feature import ClassificationResult, ExtractedFeature
@@ -116,6 +118,7 @@ class ExtractorService:
         extractor: FeatureExtractor | None = None,
         classifier: FileClassifier | None = None,
         dict_path: Path | None = None,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -125,6 +128,8 @@ class ExtractorService:
             extractor: 注入する ``FeatureExtractor``。``None`` なら既定。
             classifier: 注入する ``FileClassifier``。``None`` なら既定。
             dict_path: 辞書 YAML 上書き。``None`` なら DEFAULT_DICT_PATH。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` の場合は
+                各メソッド内で ``create_app_engine`` を呼ぶ従来動作。
         """
         self._config = config
         self._db_path = db_path or get_default_db_path()
@@ -137,6 +142,7 @@ class ExtractorService:
             classifier if classifier is not None
             else _build_default_classifier(self._dict_path)
         )
+        self._engine = engine
 
     @classmethod
     def from_config_path(
@@ -145,6 +151,27 @@ class ExtractorService:
         """YAML パスから ``ExtractorService`` を生成する。"""
         cfg = load_config(Path(config_path))
         return cls(cfg, db_path=db_path)
+
+    @classmethod
+    def from_engine(
+        cls,
+        config: Config,
+        engine: Engine,
+        *,
+        db_path: str | None = None,
+        extractor: FeatureExtractor | None = None,
+        classifier: FileClassifier | None = None,
+        dict_path: Path | None = None,
+    ) -> ExtractorService:
+        """共有 ``Engine`` から ``ExtractorService`` を生成する (T24-M)。"""
+        return cls(
+            config,
+            db_path=db_path,
+            extractor=extractor,
+            classifier=classifier,
+            dict_path=dict_path,
+            engine=engine,
+        )
 
     def run_once(self) -> ExtractionReport:
         """1 回分の抽出を同期実行する。
@@ -155,7 +182,8 @@ class ExtractorService:
         run_id = _make_run_id()
         report = ExtractionReport(run_id=run_id)
 
-        engine = create_app_engine(self._db_path)
+        # T24-M: 共有 engine 優先 (AppContainer / orchestrator が供給)
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
 
         # 遅延 import: application → db.raw 直接禁止 (import-linter)
         from feature_locator.extraction.db_gateways import (
@@ -315,7 +343,8 @@ class ExtractorService:
         Returns:
             ``{"files_with_body": n, "raw_fts_rows": m, "delta": n-m}``。
         """
-        engine = create_app_engine(self._db_path)
+        # T24-M: 共有 engine 優先
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
         from feature_locator.extraction.db_gateways import (
             SqlAlchemyExtractionGateway,
         )

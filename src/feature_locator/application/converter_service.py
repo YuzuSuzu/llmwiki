@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from feature_locator.config import Config, load_config
@@ -128,6 +129,7 @@ class ConverterService:
         converter: Converter | None = None,
         staging: StagingArea | None = None,
         output_root: Path | None = None,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -137,6 +139,9 @@ class ConverterService:
             converter: 注入する ``Converter``。``None`` なら既定組合せ。
             staging: 共有 staging。``None`` なら ``state/staging`` を使う。
             output_root: 出力ルート。``None`` なら ``config.conversion.output_root``。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` の場合は
+                ``run_once`` 内で ``create_app_engine(self._db_path)`` を呼ぶ
+                従来動作 (後方互換)。
         """
         self._config = config
         self._db_path = db_path or get_default_db_path()
@@ -148,6 +153,7 @@ class ConverterService:
             if output_root is not None
             else Path(config.conversion.output_root)
         )
+        self._engine = engine
 
     @classmethod
     def from_config_path(
@@ -156,6 +162,27 @@ class ConverterService:
         """YAML パスから ``ConverterService`` を生成する。"""
         cfg = load_config(Path(config_path))
         return cls(cfg, db_path=db_path)
+
+    @classmethod
+    def from_engine(
+        cls,
+        config: Config,
+        engine: Engine,
+        *,
+        db_path: str | None = None,
+        converter: Converter | None = None,
+        staging: StagingArea | None = None,
+        output_root: Path | None = None,
+    ) -> ConverterService:
+        """共有 ``Engine`` から ``ConverterService`` を生成する (T24-M)。"""
+        return cls(
+            config,
+            db_path=db_path,
+            converter=converter,
+            staging=staging,
+            output_root=output_root,
+            engine=engine,
+        )
 
     def run_once(self) -> ConverterReport:
         """1 回分の変換を同期実行する。
@@ -166,8 +193,8 @@ class ConverterService:
         run_id = _make_run_id()
         report = ConverterReport(run_id=run_id, output_dir=str(self._output_root))
 
-        # 1. DB エンジン + pending 一覧
-        engine = create_app_engine(self._db_path)
+        # 1. DB エンジン + pending 一覧 (T24-M: 共有 engine 優先)
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
 
         # 遅延 import: import-linter 上 application → db.raw 直接禁止を回避
         from feature_locator.scanner import db_writer

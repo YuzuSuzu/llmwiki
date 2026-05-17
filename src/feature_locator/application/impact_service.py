@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.application.similarity_service import (
     DEFAULT_IMPACT_LIMIT,
     DEFAULT_SIMILAR_LIMIT,
@@ -95,6 +97,7 @@ class ImpactAnalysisService:
         acl_query_service: object | None = None,
         impact_limit: int = DEFAULT_IMPACT_LIMIT,
         similar_limit: int = DEFAULT_SIMILAR_LIMIT,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -104,11 +107,19 @@ class ImpactAnalysisService:
                 ``None`` ならフィルタ無効 (admin / テスト)。
             impact_limit: 共起 features 上限。
             similar_limit: 類似 features 上限 (将来用)。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` なら
+                各メソッド内で都度生成 (従来動作)。AppContainer / CLI から
+                共有 engine を注入することで毎リクエスト生成を解消する。
         """
         self._db_path = db_path or get_default_db_path()
         self._acl = acl_query_service
         self._impact_limit = int(impact_limit)
         self._similar_limit = int(similar_limit)
+        self._engine = engine
+
+    def _resolve_engine(self) -> Engine:
+        """共有 engine が無い場合のみ ``create_app_engine`` を呼ぶ (T24-M)。"""
+        return self._engine if self._engine is not None else create_app_engine(self._db_path)
 
     # ------------------------------------------------------------------
     def analyze(
@@ -130,7 +141,7 @@ class ImpactAnalysisService:
         Raises:
             LookupError: feature が見つからない。
         """
-        engine = create_app_engine(self._db_path)
+        engine = self._resolve_engine()  # T24-M: 共有 engine 優先
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )
@@ -225,7 +236,7 @@ class ImpactAnalysisService:
         self, feature_ref: int | str
     ) -> list[dict[str, object]]:
         """``feature_similarity`` から類似 features を取得する (CLI 用)。"""
-        engine = create_app_engine(self._db_path)
+        engine = self._resolve_engine()  # T24-M: 共有 engine 優先
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )
@@ -254,7 +265,7 @@ class ImpactAnalysisService:
         self, feature_ref: int | str
     ) -> dict[str, object]:
         """feature → folder.label 集計 (feature-projects 用)。"""
-        engine = create_app_engine(self._db_path)
+        engine = self._resolve_engine()  # T24-M: 共有 engine 優先
         from feature_locator.similarity.db_gateways import (
             SqlAlchemySimilarityGateway,
         )
@@ -358,6 +369,26 @@ def impact_service_from_db_path(
     )
 
 
+def impact_service_from_engine(
+    engine: Engine,
+    *,
+    db_path: str | Path | None = None,
+    acl_query_service: object | None = None,
+) -> ImpactAnalysisService:
+    """共有 ``Engine`` から ``ImpactAnalysisService`` を生成する (T24-M)。
+
+    AppContainer / orchestrator がコネクションプールを共有するための
+    エントリ。``analyze`` / ``get_similar_features`` / ``get_project_labels``
+    が毎呼び出しで engine を生成していた旧挙動を解消する。
+    """
+    path = str(db_path) if db_path is not None else get_default_db_path()
+    return ImpactAnalysisService(
+        db_path=path,
+        acl_query_service=acl_query_service,
+        engine=engine,
+    )
+
+
 def cooccurrence_to_json(pair: CooccurrencePair) -> dict[str, object]:
     """CooccurrencePair → JSON 表示用 dict 変換ヘルパ。"""
     return {
@@ -408,4 +439,5 @@ __all__ = [
     "file_ref_to_json",
     "impact_report_to_json",
     "impact_service_from_db_path",
+    "impact_service_from_engine",
 ]

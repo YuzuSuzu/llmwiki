@@ -18,6 +18,8 @@ from feature_locator.api.rate_limit import RateLimiter
 from feature_locator.api.schemas.errors import Unauthorized
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
+
     from feature_locator.application.acl_service import AclServices
     from feature_locator.application.admin.auth_services import AuthServices
     from feature_locator.application.admin.user_admin_service import UserAdminService
@@ -34,6 +36,12 @@ class AppContainer:
 
     ``api.app.create_app`` がインスタンス化し、``app.state.container``
     に格納する。各 ``get_*`` は ``request.app.state.container`` から取得する。
+
+    T24-M:
+        ``app_engine`` / ``audit_engine`` を保持して、各サービスが個別に
+        ``create_app_engine`` を呼ばないようにする (1 DB あたり 1 Engine)。
+        ``audit_log`` は ``files`` 等と同じ DB に存在するが、writer 単一化
+        のために ``busy_timeout=30s`` の専用 engine を用意する (FD-M2)。
     """
 
     auth_services: AuthServices
@@ -47,6 +55,12 @@ class AppContainer:
     #: T14 Phase 8 LLM 連携。external モードでは ``ask_service.mode`` を
     #: 見てハンドラが 503 (not_available) を返す。None なら /ask は 503。
     ask_services: AskServices | None = None
+    #: T24-M: AppContainer が保持する共有 ``Engine`` (アプリ用、busy_timeout=5s)。
+    #: 既存テストとの互換のため Optional。``_build_container`` 経由で生成された
+    #: 場合は常に non-None。
+    app_engine: Engine | None = None
+    #: T24-M: audit_log 専用 ``Engine`` (busy_timeout=30s、writer 単一化用)。
+    audit_engine: Engine | None = None
 
 
 def get_container(request: Request) -> AppContainer:

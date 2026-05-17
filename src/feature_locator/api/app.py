@@ -55,19 +55,23 @@ from feature_locator.api.middleware.rate_limit_middleware import RateLimitMiddle
 from feature_locator.api.rate_limit import RateLimiter
 from feature_locator.api.schemas.errors import ApiError, ErrorResponse
 from feature_locator.api.sidechannel import DummyDelayMiddleware
-from feature_locator.application.acl_service import acl_services_from_db_path
-from feature_locator.application.admin.auth_services import auth_services_from_db_path
+from feature_locator.application.acl_service import build_acl_services
+from feature_locator.application.admin.auth_services import build_auth_services
 from feature_locator.application.admin.user_admin_service import UserAdminService
-from feature_locator.application.audit_service import audit_services_from_db_path
-from feature_locator.application.impact_service import impact_service_from_db_path
+from feature_locator.application.audit_service import build_audit_services
+from feature_locator.application.impact_service import impact_service_from_engine
 from feature_locator.application.llm.ask_service import (
     AskServiceConfig,
     AskServices,
     build_ask_services,
 )
-from feature_locator.application.search.search_service import search_service_from_db_path
+from feature_locator.application.search.search_service import search_service_from_engine
 from feature_locator.config import Config, LlmConfig, load_config
-from feature_locator.db.connection import get_default_db_path
+from feature_locator.db.connection import (
+    create_app_engine,
+    create_audit_engine,
+    get_default_db_path,
+)
 from feature_locator.domain.ports.llm_adapter import LlmAdapter
 from feature_locator.infrastructure.llm import (
     AzureOpenAIAdapter,
@@ -150,13 +154,33 @@ def _build_ask_services(
 
 
 def _build_container(db_path: str, llm_cfg: LlmConfig | None = None) -> AppContainer:
-    """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。"""
-    auth_services = auth_services_from_db_path(db_path)
-    acl_services = acl_services_from_db_path(db_path)
-    audit_services = audit_services_from_db_path(db_path)
-    user_admin = UserAdminService.from_db_path(db_path)
-    impact = impact_service_from_db_path(db_path, acl_query_service=acl_services.query_service)
-    search = search_service_from_db_path(db_path)
+    """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。
+
+    T24-M:
+        以前は 6 個の service factory がそれぞれ ``create_app_engine`` を
+        呼んでおり、同一 DB に対して engine が 6 個別生成されていた。
+        本実装は 1 DB あたり 1 app_engine + 1 audit_engine だけを生成し、
+        全 service factory に共有 engine を渡す (コネクションプール共有)。
+
+        ``auth_services`` / ``acl_services`` / ``audit_services`` は
+        ``build_*`` 系の engine-receiving builder を使う。これらは並列タスク J
+        の領域であり ``*_from_db_path`` 自体は触れないが、AppContainer から
+        直接 builder を呼ぶことで engine 共有が達成できる (パブリック API
+        の範囲内)。
+    """
+    app_engine = create_app_engine(db_path)
+    audit_engine = create_audit_engine(db_path)
+
+    auth_services = build_auth_services(app_engine)
+    acl_services = build_acl_services(app_engine)
+    audit_services = build_audit_services(audit_engine)
+    user_admin = UserAdminService.from_db_path(db_path, engine=app_engine)
+    impact = impact_service_from_engine(
+        app_engine,
+        db_path=db_path,
+        acl_query_service=acl_services.query_service,
+    )
+    search = search_service_from_engine(app_engine, db_path=db_path)
     rate_limiter = RateLimiter()
     ask_services = _build_ask_services(
         llm_cfg=llm_cfg,
@@ -174,6 +198,8 @@ def _build_container(db_path: str, llm_cfg: LlmConfig | None = None) -> AppConta
         rate_limiter=rate_limiter,
         db_path=db_path,
         ask_services=ask_services,
+        app_engine=app_engine,
+        audit_engine=audit_engine,
     )
 
 

@@ -11,8 +11,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
+
+    from feature_locator.config import Config
 
 app: typer.Typer = typer.Typer(
     add_completion=False,
@@ -45,20 +51,95 @@ def _daily_run_id() -> str:
     return f"daily-{uuid.uuid4().hex[:12]}"
 
 
-def _daily_phase_runner(
+@dataclass(frozen=True)
+class _DailyPhaseContext:
+    """daily orchestrator が phase ごとに渡す共有コンテキスト (T24-M)。
+
+    Attributes:
+        cfg_path: ``config.yaml`` 絶対パス。
+        db_path: DB パス上書き (任意)。
+        wiki_dir: ``state/wiki`` 上書き (update-wiki のみ参照)。
+        config: 1 回ロード済みの ``Config`` (毎 phase 再 load を避ける)。
+        engine: 1 度だけ生成された共有 ``Engine`` (コネクションプール共有)。
+    """
+
+    cfg_path: Path
+    db_path: Path | None
+    wiki_dir: Path | None
+    config: Config
+    engine: Engine
+
+    @property
+    def db_str(self) -> str | None:
+        """``db_path`` の文字列表現 (None も透過)。"""
+        return str(self.db_path) if self.db_path else None
+
+
+def _default_daily_phase_runner(
     phase: str,
     cfg_path: Path,
     *,
     db_path: Path | None,
     wiki_dir: Path | None,
 ) -> object:
-    """phase 名に応じて Application 層 service.run_once() を呼ぶ dispatcher。
+    """``_daily_phase_runner`` の既定実装 (T24-M)。
+
+    本関数は **互換維持用** の薄ラッパで、phase ごとに ``Config`` と
+    ``Engine`` を都度生成する旧挙動を保つ (個別 phase コマンドや
+    テストからの直接呼出向け)。daily コマンド本体は
+    ``_daily_dispatch_with_context`` を直接呼んで 1 engine を共有する。
 
     Args:
         phase: ``DAILY_PHASES`` のいずれか。
         cfg_path: ``config.yaml`` 絶対パス (caller で resolve 済)。
         db_path: ``state/index.db`` 上書き (任意)。
         wiki_dir: ``state/wiki`` 上書き (update-wiki 専用、それ以外は無視)。
+
+    Returns:
+        各サービスの Report dataclass。``index`` は ``dict[str, int]``。
+
+    Raises:
+        ValueError: 未知の ``phase``。
+    """
+    # 未知 phase は早期に ValueError (旧契約と互換、config / DB をいじる前に止める)。
+    if phase not in DAILY_PHASES:
+        raise ValueError(f"unknown daily phase: {phase!r}")
+    # 遅延 import で CLI 起動コストを抑える (T07 起動 ≤ 2s NFR-P-04)。
+    from feature_locator.config import load_config
+    from feature_locator.db.connection import (
+        create_app_engine,
+        get_default_db_path,
+    )
+
+    cfg = load_config(cfg_path)
+    resolved_db = str(db_path) if db_path else get_default_db_path()
+    engine = create_app_engine(resolved_db)
+    ctx = _DailyPhaseContext(
+        cfg_path=cfg_path,
+        db_path=db_path,
+        wiki_dir=wiki_dir,
+        config=cfg,
+        engine=engine,
+    )
+    return _daily_dispatch_with_context(phase, ctx)
+
+
+#: module-level alias for ``_default_daily_phase_runner``。
+#:
+#: T24-M: 既存テストが ``monkeypatch.setattr(cli, "_daily_phase_runner", ...)``
+#: で fake を差し込んでいる経路を保つために、シンボル名を維持する。daily
+#: 本体は ``_daily_phase_runner is _default_daily_phase_runner`` で
+#: 「monkeypatch されているか」を判定し、される場合のみ旧 single-engine-per-phase
+#: 経路 (この関数を 6 回呼ぶ) を採る。
+_daily_phase_runner = _default_daily_phase_runner
+
+
+def _daily_dispatch_with_context(phase: str, ctx: _DailyPhaseContext) -> object:
+    """共有 ``_DailyPhaseContext`` を使って 1 phase を実行する (T24-M)。
+
+    Args:
+        phase: ``DAILY_PHASES`` のいずれか。
+        ctx: 共有エンジン + ロード済 config を保持するコンテキスト。
 
     Returns:
         各サービスの Report dataclass。``index`` は ``dict[str, int]``。
@@ -73,27 +154,28 @@ def _daily_phase_runner(
     from feature_locator.application.similarity_service import SimilarityService
     from feature_locator.application.wiki_service import WikiService
 
-    db_str = str(db_path) if db_path else None
+    cfg = ctx.config
+    engine = ctx.engine
+    db_str = ctx.db_str
 
     if phase == "scan":
-        return ScannerService.from_config_path(cfg_path, db_path=db_str).run_once()
+        return ScannerService.from_engine(cfg, engine, db_path=db_str).run_once()
     if phase == "convert":
-        return ConverterService.from_config_path(cfg_path, db_path=db_str).run_once()
+        return ConverterService.from_engine(cfg, engine, db_path=db_str).run_once()
     if phase == "index":
-        # ``index`` は raw_fts 整合性チェック (戻り値 dict)。run_once ではなく
-        # 既存 ``index`` CLI と同じく ``verify_fts_consistency`` を呼ぶ。
-        return ExtractorService.from_config_path(
-            cfg_path, db_path=db_str
+        return ExtractorService.from_engine(
+            cfg, engine, db_path=db_str
         ).verify_fts_consistency()
     if phase == "extract":
-        return ExtractorService.from_config_path(cfg_path, db_path=db_str).run_once()
+        return ExtractorService.from_engine(cfg, engine, db_path=db_str).run_once()
     if phase == "similarity":
-        return SimilarityService.from_config_path(cfg_path, db_path=db_str).run_once()
+        return SimilarityService.from_engine(cfg, engine, db_path=db_str).run_once()
     if phase == "update-wiki":
-        return WikiService.from_config_path(
-            cfg_path,
+        return WikiService.from_engine(
+            cfg,
+            engine,
             db_path=db_str,
-            wiki_dir=Path(wiki_dir) if wiki_dir else None,
+            wiki_dir=Path(ctx.wiki_dir) if ctx.wiki_dir else None,
         ).run_once()
     raise ValueError(f"unknown daily phase: {phase!r}")
 
@@ -272,6 +354,37 @@ def daily(
         },
     )
 
+    # T24-M: orchestrator 起動時に 1 度だけ Config + Engine を生成する。
+    # 旧実装は phase ごとに ``from_config_path`` を呼んでおり、6 phase で
+    # 6 個別の Engine + 6 回 YAML パースが走っていた。共有化により
+    # SQLite WAL + connection pool 利点を取り戻し、daily 全体の起動オーバヘッド
+    # を削減する (詳細は doc/output/56_t24m_engine_sharing.md)。
+    #
+    # 互換性: ``_daily_phase_runner`` をテストが monkeypatch していた場合は
+    # その挙動を尊重する (= ``globals()['_daily_phase_runner']`` が変わって
+    # いれば旧 single-engine-per-phase 経路を維持)。本番では default 実装が
+    # 呼ばれるため shared engine が使われる。
+    from feature_locator.config import load_config
+    from feature_locator.db.connection import create_app_engine, get_default_db_path
+
+    use_shared_engine = _daily_phase_runner is _default_daily_phase_runner
+    ctx: _DailyPhaseContext | None = None
+    if use_shared_engine:
+        cfg = load_config(cfg_path)
+        resolved_db = str(db_path) if db_path else get_default_db_path()
+        shared_engine = create_app_engine(resolved_db)
+        ctx = _DailyPhaseContext(
+            cfg_path=cfg_path,
+            db_path=db_path,
+            wiki_dir=wiki_dir,
+            config=cfg,
+            engine=shared_engine,
+        )
+        logger.info(
+            "daily shared engine ready",
+            extra={"run_id": run_id, "db_path": resolved_db},
+        )
+
     phase_records: list[dict[str, object]] = []
     overall_ok = True
 
@@ -288,9 +401,12 @@ def daily(
             "error": None,
         }
         try:
-            report = _daily_phase_runner(
-                phase, cfg_path, db_path=db_path, wiki_dir=wiki_dir
-            )
+            if use_shared_engine and ctx is not None:
+                report = _daily_dispatch_with_context(phase, ctx)
+            else:
+                report = _daily_phase_runner(
+                    phase, cfg_path, db_path=db_path, wiki_dir=wiki_dir
+                )
         # phase 横断オーケストレータのため、未知の Service 例外も含めて広く捕捉する。
         # Daily 全体が「失敗 phase は記録、後続/中断は fail_fast で制御」という契約
         # を持つため、ここでの broad catch は意図的 (BLE001 は ruff の select に

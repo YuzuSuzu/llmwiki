@@ -29,6 +29,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.domain.models.wiki import (
@@ -79,6 +81,7 @@ class WikiService:
         db_path: str | None = None,
         wiki_dir: Path | None = None,
         renderer: WikiPageRenderer | None = None,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -87,11 +90,13 @@ class WikiService:
             db_path: 上書き DB パス。``None`` なら環境変数 / 既定。
             wiki_dir: 出力ルート (省略時 ``state/wiki``)。
             renderer: 注入する ``WikiPageRenderer`` (テスト用)。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` なら従来動作。
         """
         self._config = config
         self._db_path = db_path or get_default_db_path()
         self._wiki_dir = Path(wiki_dir) if wiki_dir else DEFAULT_WIKI_DIR
         self._injected_renderer = renderer
+        self._engine = engine
 
     @classmethod
     def from_config_path(
@@ -104,6 +109,25 @@ class WikiService:
         """YAML パスから ``WikiService`` を生成する (CLI 用 factory)。"""
         cfg = load_config(Path(config_path))
         return cls(cfg, db_path=db_path, wiki_dir=wiki_dir)
+
+    @classmethod
+    def from_engine(
+        cls,
+        config: Config,
+        engine: Engine,
+        *,
+        db_path: str | None = None,
+        wiki_dir: Path | None = None,
+        renderer: WikiPageRenderer | None = None,
+    ) -> WikiService:
+        """共有 ``Engine`` から ``WikiService`` を生成する (T24-M)。"""
+        return cls(
+            config,
+            db_path=db_path,
+            wiki_dir=wiki_dir,
+            renderer=renderer,
+            engine=engine,
+        )
 
     def run_once(self) -> WikiRenderReport:
         """1 サイクル分の Wiki 再生成を実行する (PoC は full regeneration)。
@@ -132,8 +156,8 @@ class WikiService:
             )
             return report
 
-        # Renderer / Gateway を構築
-        engine = create_app_engine(self._db_path)
+        # Renderer / Gateway を構築 (T24-M: 共有 engine 優先)
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
         from feature_locator.wiki.db_gateways import SqlAlchemyWikiGateway
 
         gateway = SqlAlchemyWikiGateway(engine)

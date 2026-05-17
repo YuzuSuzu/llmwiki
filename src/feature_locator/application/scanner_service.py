@@ -28,6 +28,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sqlalchemy.engine import Engine
+
 from feature_locator.config import Config, TargetRoot, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 from feature_locator.scanner.crawler import CrawledFile, crawl_root
@@ -116,6 +118,7 @@ class ScannerService:
         *,
         db_path: str | None = None,
         staging: StagingArea | None = None,
+        engine: Engine | None = None,
     ) -> None:
         """初期化。
 
@@ -123,11 +126,16 @@ class ScannerService:
             config: ロード済 ``Config``。
             db_path: 上書き DB パス。``None`` なら環境変数 / 既定値。
             staging: 共有 staging。``None`` なら ``state/staging`` を使う。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` の場合は
+                ``run_once`` 内で ``create_app_engine(self._db_path)`` を呼ぶ
+                従来動作 (後方互換)。AppContainer / daily orchestrator から
+                共有 engine を注入することでコネクションプールを共有する。
         """
         self._config = config
         self._db_path = db_path or get_default_db_path()
         self._staging = staging
         self._own_staging = staging is None
+        self._engine = engine
 
     @classmethod
     def from_config_path(
@@ -136,6 +144,25 @@ class ScannerService:
         """YAML パスから ``ScannerService`` を生成する。"""
         cfg = load_config(Path(config_path))
         return cls(cfg, db_path=db_path)
+
+    @classmethod
+    def from_engine(
+        cls,
+        config: Config,
+        engine: Engine,
+        *,
+        db_path: str | None = None,
+        staging: StagingArea | None = None,
+    ) -> ScannerService:
+        """共有 ``Engine`` から ``ScannerService`` を生成する (T24-M)。
+
+        Args:
+            config: ロード済 ``Config``。
+            engine: AppContainer / orchestrator が保持する共有 ``Engine``。
+            db_path: 互換用ラベル (run_once は engine を使うが、ログには残る)。
+            staging: 共有 staging。
+        """
+        return cls(config, db_path=db_path, staging=staging, engine=engine)
 
     def run_once(self) -> ScanReport:
         """1 回分のスキャンを同期実行する。
@@ -158,8 +185,8 @@ class ScannerService:
             extra={"run_id": run_id, "files": len(crawled), "roots": len(root_paths)},
         )
 
-        # 2. DB エンジン & 既存レコード取得
-        engine = create_app_engine(self._db_path)
+        # 2. DB エンジン & 既存レコード取得 (T24-M: 共有 engine 優先)
+        engine = self._engine if self._engine is not None else create_app_engine(self._db_path)
         from feature_locator.scanner import db_writer  # 遅延 import
 
         existing = db_writer.fetch_existing(engine, root_paths)

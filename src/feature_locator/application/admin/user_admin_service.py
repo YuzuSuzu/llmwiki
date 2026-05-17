@@ -136,14 +136,27 @@ class UserAdminService:
         totp_service: TotpService | None = None,
         sid_resolver: SidResolver | None = None,
         totp_secret_storage: TotpSecretStorage | None = None,
+        engine: Engine | None = None,
     ) -> UserAdminService:
-        """DB パスから ``UserAdminService`` を生成する (CLI 用ファクトリ)。"""
+        """DB パスから ``UserAdminService`` を生成する (CLI 用ファクトリ)。
+
+        Args:
+            db_path: DB パス。
+            password_hasher: 注入する PasswordHasher。
+            totp_service: 注入する TotpService。
+            sid_resolver: SID 解決 Port。
+            totp_secret_storage: TOTP secret 保管ストレージ。
+            engine: 共有 SQLAlchemy ``Engine`` (T24-M)。``None`` の場合は
+                ``db_path`` から ``create_app_engine`` で生成する従来動作。
+                AppContainer / orchestrator から共有 engine を注入することで
+                コネクションプールを共有する。
+        """
         path = str(db_path) if db_path is not None else get_default_db_path()
-        engine = create_app_engine(path)
+        real_engine = engine if engine is not None else create_app_engine(path)
         hasher = password_hasher or Argon2PasswordHasher()
         totp = totp_service or TotpService()
         return cls(
-            engine=engine,
+            engine=real_engine,
             password_hasher=hasher,
             totp_service=totp,
             sid_resolver=sid_resolver,

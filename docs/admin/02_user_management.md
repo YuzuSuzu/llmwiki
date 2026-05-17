@@ -7,9 +7,12 @@
 | ロール | 主な権限 |
 |---|---|
 | `admin` | ユーザ管理 / [監査ログ](../glossary.md#監査ログ) 閲覧 / 全文書検索 |
+| `audit_viewer` | [監査ログ](../glossary.md#監査ログ) 閲覧のみ (ユーザ管理は不可) |
 | `general` | 通常検索 / 自分の権限内の閲覧のみ |
 
-最少人数 (2 名程度) を `admin` にしてください。
+最少人数 (2 名程度) を `admin` にしてください。`audit_viewer` は第三者監査担当向けの読取専用ロールです (T22-B で導入)。
+
+> **新規セットアップ / バージョンアップ時の注意**: `audit_viewer` ロールは migration `0003_add_audit_viewer_role` で追加された `users.role` カラムに依存します。`alembic upgrade head` を未実行のまま `user-list` / `user-add` を呼ぶと `sqlite3.OperationalError: no such column: role` で失敗します。必ず `doc/runbooks/preflight_checks.md` Step 1〜2 を実施してから本ページのコマンドを使用してください。
 
 ## ユーザを追加する
 

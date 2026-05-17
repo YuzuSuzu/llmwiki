@@ -135,6 +135,7 @@ CHECK 制約を含む schema を戻す必要がある場合:
 
 ## 7. 完了確認チェックリスト (T22 サインオフ前)
 
+- [ ] **Pre-flight: `doc/runbooks/preflight_checks.md` Step 1〜7 すべて PASS** (T24-E 追加、Issue #1 再発防止)
 - [ ] 条件 #1 (Wilcoxon): `pytest tests/unit/calibration/test_stats.py -v` 全 pass
 - [ ] 条件 #2 (NFR-P-04 1000 SID): 本番 UNC で `overall_rate >= 0.95` を実測
 - [ ] 条件 #2 後処理: `test_acl_cache_hit_rate_1000_sids` の assertion を 0.85 → 0.95 に確定
@@ -145,10 +146,14 @@ CHECK 制約を含む schema を戻す必要がある場合:
 
 すべてチェック後に本番昇格 OK。
 
+> **重要 (T24-E 追記)**: 本チェックリスト先頭の Pre-flight (`doc/runbooks/preflight_checks.md`) は **すべての項目に先んじて** 実施すること。T24-C 検証で `alembic upgrade head` 未実施による `feature-locator user-list` 起動失敗 (Issue #1) が発覚したため、migration 適用と `alembic current` の二重検証を必須とした。
+
 ---
 
 ## 8. 参照
 
+- `doc/runbooks/preflight_checks.md` (T24-E 追加、本番デプロイ Pre-flight、Issue #1 対応の中核)
+- `doc/output/53_t24c_serve_verification.md` (Issue #1 検出元レポート)
 - `doc/output/45_t21_dr_round3.md` (Round 3 DR レポート)
 - `doc/output/47_t21_round3_fixes.md` (本 Runbook を生成した修正レポート)
 - `doc/output/36_nfr_calibration_report.md` (NFR 校正本文、§8 / §11 で本 Runbook を参照)

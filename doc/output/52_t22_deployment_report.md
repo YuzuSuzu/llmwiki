@@ -100,6 +100,31 @@
 | 3 | DPAPI 鍵失効リハーサル 1 回 (runbook あり) | 社内 IT | T22+1 月 |
 | 4 | CI failure 通知 secret 設定 (Slack/GitHub) | DevOps | T22+1 週 |
 | 5 | 第三者独立監査 (社内 CISO 室 or 外部監査法人) | CISO 室 | T22-2 週 |
+| 6 | **Pre-flight Runbook (`doc/runbooks/preflight_checks.md`) を運用フローに組み込む** (T24-E 追加) | DevOps + デプロイ担当 | 即時 |
+
+## 7a. Errata: Issue #1 (T24-C で発覚した migration 適用漏れ)
+
+> **追記日**: 2026-05-17 (T24-E)
+> **発見契機**: `doc/output/53_t24c_serve_verification.md` §5 Issue #1
+
+### 7a.1 事象
+
+T22 本番デプロイ後の `feature-locator user-list` 実行で `sqlite3.OperationalError: no such column: role` が発生した。原因は **`state/index.db` の alembic revision が `0002_audit_action_calibrate_quality` 止まり** で、`0003_add_audit_viewer_role` が未適用だったため。
+
+### 7a.2 本報告書 §2 との不整合
+
+本報告書 §2 「バッチ実行結果」表では DB upgrade を `0001_initial_schema → 0002_audit_action_calibrate_quality` と記載していたが、これは **T22-A 実機 scan を実施した時点のスナップショット** であり、T22-B (audit_viewer migration `0003` 追加) との時系列を取り違えて「適用済」と読める表現になっていた。実態としては T22-B で migration ファイルを追加した後、本番 DB に対する `alembic upgrade head` が再実行されていなかった。
+
+### 7a.3 是正措置 (T24-E で実施済)
+
+1. **新規 Runbook 起票**: `doc/runbooks/preflight_checks.md` を作成。`alembic upgrade head` を **本番デプロイの Pre-flight 必須 Step 1** として明文化。`alembic current` による二重検証 (Step 2) と `user-list` によるスモーク (Step 7) を gate 化。
+2. **既存 Runbook 補強**: `doc/runbooks/t22_nfr_handoff.md` §7 サインオフ前チェックリスト先頭に Pre-flight 参照を追加。
+3. **本報告書補強**: 本 §7a を errata として追加し、§7 残作業に「Pre-flight Runbook を運用フローに組み込む」を追記。
+
+### 7a.4 同様の事故を防ぐための恒久対策
+
+- デプロイ自動化スクリプト (CI/CD) に `alembic upgrade head` + `alembic current` の連続実行を **必須ジョブ** として追加 (将来の T25 以降スコープ)。
+- 本報告書のような「適用済」表現を使う場合は **revision ID + 確認コマンドの出力スナップショット** を必ず併記する規約を T25 以降の deployment report テンプレートに反映する。
 
 ## 8. 将来課題 (T22 範囲外)
 

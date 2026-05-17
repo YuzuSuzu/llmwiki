@@ -28,11 +28,14 @@ pip install -e .; npm install; npm run build
 ```
 失敗時: `python --version` / `node --version` でバージョン確認。
 
-**Step 4. DB 初期化**
+**Step 4. DB 初期化** (Pre-flight 必須項目)
 ```powershell
 alembic upgrade head
+alembic current   # 末尾が "(head)" であることを確認
 ```
-失敗時: `state/` の書き込み権限を確認。
+失敗時: `state/` の書き込み権限を確認。詳細手順とリカバリは `doc/runbooks/preflight_checks.md` §3〜4 を参照。
+
+> **重要**: バージョンアップ時も毎回 `alembic upgrade head` を実行してください。スキップすると `feature-locator user-list` 等が `no such column` で起動失敗します。
 
 **Step 5. 起動**
 ```powershell

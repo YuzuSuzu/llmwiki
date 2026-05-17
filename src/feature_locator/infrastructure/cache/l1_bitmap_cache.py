@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from pyroaring import BitMap  # type: ignore[import-not-found]
 
 from feature_locator.domain.ports.clock import Clock
+from feature_locator.infrastructure.time.utc_clock import ensure_aware_utc
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +109,15 @@ class L1BitmapCache:
         self.miss_count: int = 0
 
     def _is_fresh(self, entry: _L1Entry) -> bool:
-        """TTL 内なら ``True``。"""
-        return self._clock.now() - entry.inserted_at < self._ttl
+        """TTL 内なら ``True``。
+
+        T24-J: 本番 Clock は aware UTC を返すが、テスト ``FakeClock`` が
+        naive datetime を返す既存実装も許容するため、
+        ``ensure_aware_utc`` で両辺を統一する (aware/naive 比較 TypeError 防止)。
+        """
+        now_aware = ensure_aware_utc(self._clock.now())
+        inserted_aware = ensure_aware_utc(entry.inserted_at)
+        return now_aware - inserted_aware < self._ttl
 
     def get_visible_file_ids(self, sid: str) -> BitMap | None:
         """LRU + TTL の同期検索 (ビルドはしない)。"""

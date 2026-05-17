@@ -16,11 +16,12 @@ import-linter 整合:
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 
 from feature_locator.domain.models.wiki import WikiPage, WikiRenderTarget
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 from feature_locator.wiki.db_gateways import (
     FeatureSummary,
     FolderSummary,
@@ -120,8 +121,10 @@ class MarkdownWikiRenderer:
         self._wiki_dir = Path(wiki_dir)
         self._gateway = gateway
         self._run_id = run_id
-        # tz-aware UTC を取得し tz-naive で出力 (Major-T11-1、deprecated utcnow 排除)。
-        now_aware = generated_at or datetime.now(UTC).replace(tzinfo=None)
+        # T24-J: **tz-aware UTC** に統一 (Issue P1 #1)。
+        # Wiki front matter の ISO 文字列は ``+00:00`` 接尾辞付きになり、
+        # 過去 (naive 出力) との互換は読み手 (人間) に影響なし。
+        now_aware = generated_at or aware_utc_now()
         self._generated_at = now_aware.isoformat(timespec="seconds")
 
     # ------------------------------------------------------------------

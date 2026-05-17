@@ -21,7 +21,7 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from feature_locator.audit.db_gateways import (
@@ -29,13 +29,22 @@ from feature_locator.audit.db_gateways import (
     AuditMetaInsert,
     SqlAlchemyAuditGateway,
 )
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 
 logger = logging.getLogger(__name__)
 
 
-def _utc_now_naive() -> datetime:
-    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1、deprecated utcnow 排除)。"""
-    return datetime.now(UTC).replace(tzinfo=None)
+def _utc_now() -> datetime:
+    """**tz-aware UTC** で現在時刻を返す (T24-J、Issue P1 #1)。
+
+    Notes:
+        ``audit_log.ts`` は SQLite TEXT に ISO 8601 文字列で保存される。
+        本関数は ``+00:00`` 接尾辞付き文字列を生成し、過去 (naive 出力) の
+        既存行も hash payload に含む ``ts`` 文字列は **行ごとの自記録** で
+        あるため row_hash 再計算と整合する (verify_chain は ``row.ts`` を
+        そのまま payload に詰め直す)。
+    """
+    return aware_utc_now()
 
 #: hash chain の起点 (creation genesis)。SQL 上の prev_hash NOT NULL を満たす。
 HASH_CHAIN_GENESIS: str = "0" * 64
@@ -133,7 +142,7 @@ class HashChainAuditWriter:
             last = self._gw.get_last_audit_row()
             prev_hash = last.row_hash if last is not None else HASH_CHAIN_GENESIS
             metadata_dict = dict(metadata) if metadata else {}
-            ts_str = (ts or _utc_now_naive()).isoformat(timespec="seconds")
+            ts_str = (ts or _utc_now()).isoformat(timespec="seconds")
 
             payload = {
                 "action": action,
@@ -179,7 +188,7 @@ class HashChainAuditWriter:
         """
         with self._chain_lock:
             last_hash = self._gw.get_last_audit_meta_hash() or HASH_CHAIN_GENESIS
-            ts_str = (ts or _utc_now_naive()).isoformat(timespec="seconds")
+            ts_str = (ts or _utc_now()).isoformat(timespec="seconds")
             payload = {
                 "actor_user_id": actor_user_id,
                 "action": action,

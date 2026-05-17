@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy.engine import Engine
@@ -37,6 +36,7 @@ from feature_locator.infrastructure.credential.dpapi_provider import (
     DpapiCredentialProvider,
     FakeCredentialProvider,
 )
+from feature_locator.infrastructure.time.utc_clock import UtcClock as _UtcClock
 
 logger = logging.getLogger(__name__)
 
@@ -54,28 +54,13 @@ def _default_totp_secret_storage() -> TotpSecretStorage:
     return TotpSecretStorage(provider, scope="machine")
 
 
-class _UtcClock:
-    """``datetime.now(UTC)`` ベースの ``Clock`` Port 実装 (本番用)。
-
-    T24-D / Issue #2:
-        以前は ``datetime.now(UTC).replace(tzinfo=None)`` で tz-naive UTC を
-        返していたが、tz-naive datetime の ``.timestamp()`` は POSIX 仕様で
-        「ローカルタイムとして解釈」されるため、JST 環境では UTC ベースの
-        外部 authenticator アプリの TOTP コードが 9 時間ずれて常に拒否される
-        不具合 (totp_invalid) を引き起こしていた。
-        本実装は **tz-aware UTC** を返す。下流 (TotpService 等) も
-        defensive に aware/naive 双方を UTC 解釈する。
-    """
-
-    def now(self) -> datetime:
-        """現在時刻を **tz-aware UTC** で返す (T24-D fix)。"""
-        return datetime.now(UTC)
-
-    def monotonic(self) -> float:
-        """単調増加クロック (秒)。"""
-        import time
-
-        return time.monotonic()
+# T24-J: ``_UtcClock`` は ``infrastructure.time.UtcClock`` に集約された。
+# 後方互換のため上の ``from feature_locator.infrastructure.time.utc_clock
+# import UtcClock as _UtcClock`` で旧名を import 段階で再 export している
+# (既存テスト・ドキュメント中の ``application.admin.auth_services._UtcClock``
+# 参照を破壊しない)。
+# 履歴: T24-D で本クラスのみ aware UTC へ修正、T24-J で 7 箇所の残存 naive UTC
+# と併せて 1 か所に集約 (重複定義の解消)。
 
 
 @dataclass(frozen=True)

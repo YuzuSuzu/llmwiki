@@ -11,17 +11,18 @@ import hashlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from feature_locator.domain.models.acl import AclEntry, EffectiveRights
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 
 logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
-    """tz-naive UTC を返す。"""
-    return datetime.now(UTC).replace(tzinfo=None)
+    """**tz-aware UTC** を返す (T24-J、本番 ``NtfsAclProvider`` と整合)。"""
+    return aware_utc_now()
 
 
 @dataclass

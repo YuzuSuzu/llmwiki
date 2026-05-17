@@ -16,11 +16,12 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from feature_locator.domain.models.acl import AclEntry, EffectiveRights
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,14 @@ except ImportError:
 
 
 def _utcnow() -> datetime:
-    """tz-naive UTC を返す (他モジュールの慣習に合わせる)。"""
-    return datetime.now(UTC).replace(tzinfo=None)
+    """**tz-aware UTC** を返す (T24-J、Issue P1 #1)。
+
+    旧実装は tz-naive を返していたが、``Clock`` Port 本番化と整合させ
+    aware UTC で統一。``EffectiveRights.evaluated_at`` / ``AclEntry.synced_at``
+    の消費側 (L2 cache / acl_repo) では ``ensure_aware_utc`` で
+    naive レガシー値も受理する。
+    """
+    return aware_utc_now()
 
 
 class NtfsAclProvider:

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from feature_locator.acl.db_gateways import SqlAlchemyAclGateway
 from feature_locator.db.raw.acl_repo import AclCacheEntry, AclCacheRecord
 from feature_locator.domain.ports.clock import Clock
+from feature_locator.infrastructure.time.utc_clock import ensure_aware_utc
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +64,20 @@ class L2AclCache:
             return None
 
     def _is_fresh(self, rec: AclCacheRecord) -> bool:
-        """TTL 内なら ``True``。"""
+        """TTL 内なら ``True``。
+
+        T24-J: ``Clock`` Port 本番実装が aware UTC を返すため、SQLite
+        ``CURRENT_TIMESTAMP`` 由来の naive ISO 文字列をパースした結果は
+        ``ensure_aware_utc`` で UTC として解釈し、aware-naive 比較
+        TypeError を防ぐ。
+        """
         evaluated = self._parse_evaluated_at(rec.evaluated_at)
         if evaluated is None:
             return False
-        return self._clock.now() - evaluated < self._ttl
+        # naive UTC (legacy DB レコード) または aware UTC のいずれも受理
+        evaluated_aware = ensure_aware_utc(evaluated)
+        now_aware = ensure_aware_utc(self._clock.now())
+        return now_aware - evaluated_aware < self._ttl
 
     def lookup(self, sid: str, file_id: int) -> bool | None:
         """単一の ``(sid, file_id)`` を引く。

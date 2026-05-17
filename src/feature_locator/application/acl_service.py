@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from pyroaring import BitMap  # type: ignore[import-not-found]
@@ -44,6 +43,7 @@ from feature_locator.infrastructure.cache.l2_acl_cache import (
     L2_TTL_SECONDS,
     L2AclCache,
 )
+from feature_locator.infrastructure.time.utc_clock import UtcClock as _UtcClock
 
 logger = logging.getLogger(__name__)
 
@@ -54,18 +54,12 @@ QUEUE_BATCH: int = 100
 SID_REUSE_PURGE_SLA_SEC: int = 30
 
 
-class _UtcClock:
-    """``datetime.utcnow`` ベースの ``Clock`` 実装 (本番、auth と同等)。"""
-
-    def now(self) -> datetime:
-        """現在 UTC (tz-naive)。"""
-        return datetime.now(UTC).replace(tzinfo=None)
-
-    def monotonic(self) -> float:
-        """単調増加クロック (秒)。"""
-        import time
-
-        return time.monotonic()
+# T24-J: ``_UtcClock`` は ``infrastructure.time.UtcClock`` に集約された。
+# 旧名 (``application.acl_service._UtcClock``) は上の import 文で再 export し、
+# 既存 caller (``build_acl_services`` の default 等) と互換。
+# 旧実装は naive UTC を返していたが、L1/L2 cache の TTL 判定で aware/naive
+# 比較 TypeError を起こすリスクを孕んでいたため (Issue P1 #1)、aware UTC へ
+# 統一した (L1/L2 側にも defensive な ``ensure_aware_utc`` 正規化を追加)。
 
 
 # ============================================================================

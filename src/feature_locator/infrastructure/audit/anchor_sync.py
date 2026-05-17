@@ -21,18 +21,19 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
 from feature_locator.audit.db_gateways import SqlAlchemyAuditGateway
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 
 logger = logging.getLogger(__name__)
 
 
-def _utc_now_naive() -> datetime:
-    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1)。"""
-    return datetime.now(UTC).replace(tzinfo=None)
+def _utc_now() -> datetime:
+    """**tz-aware UTC** で現在時刻を返す (T24-J、Issue P1 #1)。"""
+    return aware_utc_now()
 
 #: audit anchor 同期間隔 (秒、定数化)。
 AUDIT_ANCHOR_SYNC_INTERVAL_SEC: int = 3600
@@ -84,9 +85,15 @@ class LocalFileAnchor:
         self._dir = Path(anchor_dir)
 
     def submit(self, payload: AnchorPayload) -> None:
-        """JSON 1 ファイルに書き出す (atomic write、Major-T16-2 で tmp cleanup 追加)。"""
+        """JSON 1 ファイルに書き出す (atomic write、Major-T16-2 で tmp cleanup 追加)。
+
+        T24-J: ``payload.ts`` は aware UTC ISO 文字列 (``...+00:00``) になり、
+        ファイル名に ``+`` / ``:`` が含まれる。Windows / POSIX 双方で有効だが、
+        URL / シェル誤展開リスクを下げるため ``:``→``-`` ``+``→``Z`` に正規化する。
+        """
         self._dir.mkdir(parents=True, exist_ok=True)
-        safe_ts = payload.ts.replace(":", "-")
+        # 例: "2026-05-17T10-00-00Z00-00_audit_42.json" (+00:00 → Z00-00)
+        safe_ts = payload.ts.replace(":", "-").replace("+", "Z")
         target = self._dir / f"{safe_ts}_audit_{payload.audit_id}.json"
         tmp = target.with_suffix(".json.tmp")
         body = {
@@ -155,7 +162,7 @@ class AnchorSyncService:
         payload = AnchorPayload(
             audit_id=last.audit_id,
             row_hash=last.row_hash,
-            ts=_utc_now_naive().isoformat(timespec="seconds"),
+            ts=_utc_now().isoformat(timespec="seconds"),
         )
 
         last_err: Exception | None = None

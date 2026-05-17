@@ -18,7 +18,7 @@ import subprocess
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from feature_locator.application.acl_service import (
@@ -31,13 +31,14 @@ from feature_locator.domain.ports.acl_provider import SidReuseDetector
 from feature_locator.infrastructure.cache.acl_cache_orchestrator import (
     AclCacheOrchestrator,
 )
+from feature_locator.infrastructure.time.utc_clock import aware_utc_now
 
 logger = logging.getLogger(__name__)
 
 
-def _utc_now_naive() -> datetime:
-    """tz-aware の現在 UTC を tz-naive にして返す (Major-T11-1)。"""
-    return datetime.now(UTC).replace(tzinfo=None)
+def _utc_now() -> datetime:
+    """**tz-aware UTC** で現在時刻を返す (T24-J、naive UTC 廃止)。"""
+    return aware_utc_now()
 
 #: drift 検知の実行間隔 (時間)、定数化 (FR-15)。
 DRIFT_CHECK_INTERVAL_HOURS: int = 24
@@ -105,7 +106,7 @@ class DriftDetectionJob:
         Returns:
             ``DriftDetectionReport``。
         """
-        ran_at = now or _utc_now_naive()
+        ran_at = now or _utc_now()
         files = self._all_sync_files()
         drifted_paths = self._acl.sync_service.detect_drift(files)
 

@@ -27,7 +27,7 @@ Feature Locator の本番昇格・サービス起動の **直前** に必ず実�
 | 2 | Migration revision 確認 (`alembic current`) | **必須** | Step 1 の二重検証。head 不一致なら即停止 |
 | 3 | pywin32 (win32crypt) 利用可否 | **必須** (本番) | TOTP secret の DPAPI ラップ不可 → admin 認証完全不能 |
 | 4 | config 読み込み + 構文検証 | **必須** | サービス起動後に typed error。事前に検出する |
-| 5 | ACL 同期実施・テーブル件数確認 | **必須** | `acl.fail_mode: closed` で全検索結果が 0 件になる |
+| 5 | ACL 同期実施・テーブル件数確認 (`file_acls` > 0 かつ `feature_acls` > 0) | **必須** | 同期未実施だと全検索結果が 0 件になる。詳細は `doc/runbooks/acl_sync.md` |
 | 6 | サービス起動 + `/health` 200 OK | **必須** | uvicorn 起動失敗 / port 衝突 / 依存欠落の検出 |
 | 7 | スモーク CLI (`user-list`) | **必須** | DB 接続 / 認証 schema 動作の最終確認 |
 
@@ -208,7 +208,15 @@ OK [WindowsPath('C:/work/stamp'), WindowsPath('C:/work/onecome'), WindowsPath('E
 
 ### 7.1 何をするか
 
-`feature_acls` / `file_acls` テーブルが空のままサービスを起動すると、`acl.fail_mode: closed` 設定下では検索結果がすべて 0 件になる (Issue #3 関連、本 Runbook の対象外だが同時確認が望ましい)。`scan` + `extract` 完了後に件数を確認する。
+`feature_acls` / `file_acls` テーブルが空のままサービスを起動すると、ACL middleware が `visible_file_ids=set()` を渡すため検索結果がすべて 0 件になる (Issue #3、本 Runbook の対象。詳細手順 / 切り分け / トラブルシュートは `doc/runbooks/acl_sync.md` を参照)。
+
+本 Runbook では **存在確認のみ** を Gate として実施する。同期処理そのものの実行 (`feature-locator acl-sync ...`) と再現性の高い検証は `doc/runbooks/acl_sync.md` §3〜§4 に集約されている。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check_acl_synced.py --db state\index.db
+```
+
+または直接 SQL で:
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('state/index.db'); print('feature_acls', c.execute('SELECT count(*) FROM feature_acls').fetchone()[0]); print('file_acls', c.execute('SELECT count(*) FROM file_acls').fetchone()[0])"
@@ -216,16 +224,25 @@ OK [WindowsPath('C:/work/stamp'), WindowsPath('C:/work/onecome'), WindowsPath('E
 
 ### 7.2 期待出力 (260 features の本番想定データの場合)
 
+`scripts/check_acl_synced.py` 経由:
+
+```json
+{"ok": true, "files_active": 1000, "file_acls": 4500, "feature_acls": 280, "acl_sync_state": 1000, ...}
+```
+
+直接 SQL の場合:
+
 ```
 feature_acls 260 以上
 file_acls 1000 以上
 ```
 
-count=0 の場合は ACL 同期未実施。`feature-locator scan` から再実行する。
+`ok=false` または count=0 の場合は **ACL 同期未実施**。**本 Runbook はここで止まる**。`doc/runbooks/acl_sync.md` §3 標準運用フローを実施したのち、本 Step に戻って再確認する。
 
 ### 7.3 関連
 
-- 詳細トラブルシュートは Issue #3 担当の別 runbook に集約予定 (本 Runbook では存在確認のみ)。
+- `doc/runbooks/acl_sync.md` (ACL 同期そのものの実行 / 検証 / トラブルシュート、T24-F)
+- `scripts/check_acl_synced.py` (本 Step を自動化、PASS=0 / FAIL=1)
 
 ---
 
@@ -331,7 +348,7 @@ total: 1
 [ ] Step 2: alembic current が `0003_add_audit_viewer_role (head)` (※ 最新 revision)
 [ ] Step 3: python -c "import win32crypt" が成功
 [ ] Step 4: config 読み込みで target_roots が想定どおり
-[ ] Step 5: feature_acls / file_acls の件数 > 0
+[ ] Step 5: feature_acls / file_acls の件数 > 0 (scripts/check_acl_synced.py で ok=true、詳細は doc/runbooks/acl_sync.md)
 [ ] Step 6: GET /health が 200 OK
 [ ] Step 7: feature-locator user-list が exit 0
 [ ] audit_log に production_promote を承認者連名で記録
@@ -345,6 +362,8 @@ total: 1
 - `doc/output/52_t22_deployment_report.md` (T22 本番デプロイ報告、§7 残作業に本 Runbook を追加)
 - `doc/runbooks/t22_nfr_handoff.md` (NFR 引き継ぎ、サインオフ手順)
 - `doc/runbooks/dpapi_key_rotation.md` (DPAPI 失効時の復旧)
+- `doc/runbooks/acl_sync.md` (T24-F、Issue #3 対応、Step 5 の詳細手順)
+- `scripts/check_acl_synced.py` (Step 5 の自動化スクリプト、T24-F)
 - `src/feature_locator/db/migrations/versions/20260515_0003_add_audit_viewer_role.py` (head revision の実体)
 - `src/feature_locator/api/handlers/health.py` (`/health` 実装)
 

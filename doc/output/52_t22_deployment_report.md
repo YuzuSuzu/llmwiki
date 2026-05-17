@@ -101,6 +101,7 @@
 | 4 | CI failure 通知 secret 設定 (Slack/GitHub) | DevOps | T22+1 週 |
 | 5 | 第三者独立監査 (社内 CISO 室 or 外部監査法人) | CISO 室 | T22-2 週 |
 | 6 | **Pre-flight Runbook (`doc/runbooks/preflight_checks.md`) を運用フローに組み込む** (T24-E 追加) | DevOps + デプロイ担当 | 即時 |
+| 7 | **ACL 同期 Runbook (`doc/runbooks/acl_sync.md`) を deploy script に組み込む** (T24-F 追加、Issue #3 対応) | DevOps + デプロイ担当 | 即時 |
 
 ## 7a. Errata: Issue #1 (T24-C で発覚した migration 適用漏れ)
 
@@ -125,6 +126,32 @@ T22 本番デプロイ後の `feature-locator user-list` 実行で `sqlite3.Oper
 
 - デプロイ自動化スクリプト (CI/CD) に `alembic upgrade head` + `alembic current` の連続実行を **必須ジョブ** として追加 (将来の T25 以降スコープ)。
 - 本報告書のような「適用済」表現を使う場合は **revision ID + 確認コマンドの出力スナップショット** を必ず併記する規約を T25 以降の deployment report テンプレートに反映する。
+
+## 7b. Errata: Issue #3 (T24-C で発覚した ACL 同期未実施 → 検索 0 件)
+
+> **追記日**: 2026-05-17 (T24-F)
+> **発見契機**: `doc/output/53_t24c_serve_verification.md` §5 Issue #3
+
+### 7b.1 事象
+
+T22-A 本番 scan + extract 完了後、`feature-locator serve` 経由の Web UI / API で **全クエリが 0 件** を返した。同条件で `SearchService` を直接呼ぶと正常に 1〜N 件 hit するため、検索エンジン (FTS5 + ranker) 自体は問題なし。原因は `file_acls` / `feature_acls` テーブルが **0 件のまま** で、`AclQueryService.get_visible_file_ids` が空集合を返し、ACL middleware が `visible_file_ids=set()` を SearchService に渡していた点。
+
+### 7b.2 本報告書 §2 との不整合
+
+本報告書 §2 「バッチ実行結果」表は `scan → convert → index → extract → similarity → update-wiki` を列挙しているが、**`feature-locator acl-sync` 相当の手順が含まれていない**。実装上 `daily` コマンドの `DAILY_PHASES` にも `acl-sync` は含まれない (`src/feature_locator/cli.py:31-38`)。そのため T22-A の実機 scan 後、`file_acls` テーブルは **NTFS から push されないまま** 空の状態でサービス起動に至った。
+
+### 7b.3 是正措置 (T24-F で実施済)
+
+1. **新規 Runbook 起票**: `doc/runbooks/acl_sync.md` を作成。Hybrid 同期 (push on scan + pull verify) の概要、`acl-sync` / `acl-verify` / `acl-drift` の使用法、本番デプロイ後の必須実行ステップ、トラブルシュート (fail_mode 切替の判断基準を含む)、`scripts/check_acl_synced.py` による自動検証を集約。
+2. **既存 Runbook 補強**: `doc/runbooks/preflight_checks.md` Step 5 に `acl_sync.md` への参照を追加し、`scripts/check_acl_synced.py` を Gate 化。
+3. **検証用スクリプト追加**: `scripts/check_acl_synced.py` を新規作成 (Read-Only、PASS=0 / FAIL=1)。Pre-flight および CI に組込可能。
+4. **本報告書補強**: 本 §7b を errata として追加し、§7 残作業 #7 に「ACL 同期 Runbook を deploy script に組み込む」を追記。
+
+### 7b.4 同様の事故を防ぐための恒久対策 (本 Runbook スコープ外)
+
+- `DAILY_PHASES` に `acl-sync` を追加する (`acl_sync.md` §9 AS-1)。または `ScannerService` 内部で `AclSyncRunner.run_full_sync()` を呼ぶ統合実装に変更する。
+- `acl.fail_mode` 設定を `Config` クラスに取り込み、実装で実際に分岐させる (`acl_sync.md` §9 AS-2)。現状は YAML に書かれているが実装で参照されていない (Fail Closed はハードコード)。
+- 「`file_acls` が完全に空」と「権限的に空」を実装で区別し、空の場合は警告ログ + メトリクス計上する (`acl_sync.md` §9 AS-5)。
 
 ## 8. 将来課題 (T22 範囲外)
 

@@ -12,7 +12,6 @@ from alembic.config import Config as AlembicConfig
 from feature_locator.audit.db_gateways import SqlAlchemyAuditGateway
 from feature_locator.db.connection import create_audit_engine
 from feature_locator.infrastructure.audit.anchor_sync import (
-    Anchor,
     AnchorPayload,
     AnchorSyncService,
     HttpAnchor,

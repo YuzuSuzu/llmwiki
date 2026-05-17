@@ -6,7 +6,6 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
 from alembic import command
 from alembic.config import Config as AlembicConfig
 
@@ -14,10 +13,10 @@ from feature_locator.application.acl_service import build_acl_services
 from feature_locator.application.hardening_service import (
     DRIFT_CHECK_INTERVAL_HOURS,
     SID_REUSE_PURGE_SLA_SEC,
+    WFP_EXPECTED_RULE_NAME,
     DriftDetectionJob,
     SidReuseDetectionJob,
     WfpPreflightCheck,
-    WFP_EXPECTED_RULE_NAME,
 )
 from feature_locator.db.connection import create_app_engine
 from feature_locator.infrastructure.acl.fake_acl_provider import FakeAclProvider

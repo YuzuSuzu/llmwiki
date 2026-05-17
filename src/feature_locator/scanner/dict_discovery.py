@@ -95,7 +95,9 @@ class LLMProposer(Protocol):
     external モード: Codex CLI 経由で ``tools/dict_discovery.py`` (将来) を呼出。
     """
 
-    def propose(self, candidates: tuple[DictionaryCandidate, ...]) -> tuple[DictionaryCandidate, ...]:
+    def propose(
+        self, candidates: tuple[DictionaryCandidate, ...]
+    ) -> tuple[DictionaryCandidate, ...]:
         """候補に proposed_category と confidence を付与して返す。"""
         ...
 

@@ -45,7 +45,7 @@ _SEP: bytes = b"."
 #:
 #: ``FL_REQUIRE_CURSOR_SECRET=1`` (本番) を設定すると ``FL_CURSOR_SECRET`` 未指定で
 #: ``RuntimeError`` を投げる。multi-worker / 再起動越し cursor 互換性のため。
-_REQUIRE_SECRET_ENV: str = "FL_REQUIRE_CURSOR_SECRET"
+_REQUIRE_SECRET_ENV: str = "FL_REQUIRE_CURSOR_SECRET"  # noqa: S105  # env var name, not a secret
 
 
 def _resolve_secret() -> bytes:

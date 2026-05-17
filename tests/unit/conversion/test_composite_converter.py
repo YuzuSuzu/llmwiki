@@ -83,7 +83,7 @@ def test_register_rejects_non_converter() -> None:
     class _Broken:
         """``supports`` のみ持ち ``convert`` を欠く不正実装。"""
 
-        def supports(self, extension: str) -> bool:  # noqa: D401
+        def supports(self, extension: str) -> bool:
             return True
 
     with pytest.raises(TypeError):

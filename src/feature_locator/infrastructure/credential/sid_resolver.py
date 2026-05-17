@@ -22,7 +22,7 @@ _PYWIN32_AVAILABLE: bool = False
 _win32security: Any = None
 
 try:
-    import win32security as _win32security_module  # type: ignore[import-not-found]
+    import win32security as _win32security_module
 
     _win32security = _win32security_module
     _PYWIN32_AVAILABLE = True

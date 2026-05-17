@@ -13,7 +13,6 @@ FD-C4: ``representative_file_id`` は二段 INSERT で NULL 許容、後追い�
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -192,9 +191,10 @@ def fetch_files_for_grouping(
     Returns:
         ``FileForGroup`` 列 (folder_id 昇順、file_id 昇順)。
     """
+    # S608 (SQL injection) 偽陽性: where は固定 2 文字列のいずれか
     where = "f.status = 'active'" if only_active else "1=1"
     sql = text(
-        "SELECT f.file_id, f.file_name, f.folder_id, "
+        "SELECT f.file_id, f.file_name, f.folder_id, "  # noqa: S608
         "       fo.folder_path, f.modified_at "
         "  FROM files f "
         "  JOIN folders fo ON fo.folder_id = f.folder_id "

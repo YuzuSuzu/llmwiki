@@ -179,7 +179,7 @@ class AnchorSyncService:
                     row_hash=last.row_hash,
                     error=None,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 last_err = exc
                 logger.warning(
                     "anchor sync failed",

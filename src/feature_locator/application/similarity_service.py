@@ -33,9 +33,15 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy.engine import Engine
+
+if TYPE_CHECKING:
+    from feature_locator.similarity.db_gateways import (
+        FileForGroup,
+        SqlAlchemySimilarityGateway,
+    )
 
 from feature_locator.config import Config, load_config
 from feature_locator.db.connection import create_app_engine, get_default_db_path
@@ -257,8 +263,8 @@ class SimilarityService:
     # Phase 1: file_groups (FR-27)
     # ------------------------------------------------------------------
     def _compute_file_groups(
-        self, gw, *, run_id: str
-    ) -> int:  # type: ignore[no-untyped-def]
+        self, gw: SqlAlchemySimilarityGateway, *, run_id: str
+    ) -> int:
         """``file_groups`` を事前計算し、永続化件数を返す。"""
         files = gw.fetch_files_for_grouping()
         if not files:
@@ -272,7 +278,7 @@ class SimilarityService:
 
         # フォルダ単位で BK-tree を組み、クラスタリング。
         groups_persisted = 0
-        by_folder: dict[int, list] = defaultdict(list)
+        by_folder: dict[int, list[FileForGroup]] = defaultdict(list)
         folder_paths: dict[int, str] = {}
         for f in files:
             by_folder[f.folder_id].append(f)
@@ -302,11 +308,11 @@ class SimilarityService:
 
     def _cluster_folder(
         self,
-        gw,  # type: ignore[no-untyped-def]
+        gw: SqlAlchemySimilarityGateway,
         *,
         folder_id: int,
         folder_path: str,
-        members: list,
+        members: list[FileForGroup],
         run_id: str,
     ) -> int:
         """1 フォルダ内ファイルをクラスタリングし、永続化する。"""
@@ -315,12 +321,12 @@ class SimilarityService:
         index: EditDistanceIndex = BkTreeIndex()
         index.build(names)
 
-        by_name: dict[str, list] = defaultdict(list)
+        by_name: dict[str, list[FileForGroup]] = defaultdict(list)
         for m in members:
             by_name[m.file_name].append(m)
 
         visited: set[str] = set()
-        clusters: list[list] = []
+        clusters: list[list[FileForGroup]] = []
         for m in members:
             if m.file_name in visited:
                 continue
@@ -365,7 +371,7 @@ class SimilarityService:
                     member_file_ids=[c.file_id for c in cluster],
                     representative_file_id=rep_id,
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "similarity: persist_file_group failed",
                     extra={
@@ -378,7 +384,7 @@ class SimilarityService:
             persisted += 1
         return persisted
 
-    def _select_representative(self, cluster: list) -> int | None:
+    def _select_representative(self, cluster: list[FileForGroup]) -> int | None:
         """``0.6*recency + 0.4*naming`` で代表ファイル ID を返す。"""
         if not cluster:
             return None
@@ -410,7 +416,7 @@ class SimilarityService:
 
     @staticmethod
     def _make_group_key(
-        *, folder_path: str, folder_id: int, index: int, cluster: list
+        *, folder_path: str, folder_id: int, index: int, cluster: list[FileForGroup]
     ) -> str:
         """ユニークな ``group_key`` を生成する。"""
         sample_name = cluster[0].file_name[:PREFIX_MATCH_LENGTH] if cluster else "_"
@@ -420,7 +426,9 @@ class SimilarityService:
     # ------------------------------------------------------------------
     # Phase 2: feature_cooccurrence (FR-29)
     # ------------------------------------------------------------------
-    def _compute_cooccurrence(self, gw, *, run_id: str) -> int:  # type: ignore[no-untyped-def]
+    def _compute_cooccurrence(
+        self, gw: SqlAlchemySimilarityGateway, *, run_id: str
+    ) -> int:
         """``feature_cooccurrence`` を再計算する。"""
         mentions = gw.fetch_mentions_for_cooccurrence()
         if not mentions:
@@ -481,7 +489,9 @@ class SimilarityService:
     # ------------------------------------------------------------------
     # Phase 3: feature_similarity (FR-06)
     # ------------------------------------------------------------------
-    def _compute_similarity(self, gw, *, run_id: str) -> int:  # type: ignore[no-untyped-def]
+    def _compute_similarity(
+        self, gw: SqlAlchemySimilarityGateway, *, run_id: str
+    ) -> int:
         """共起 + 文字列距離から ``feature_similarity`` を再計算する。"""
         feature_pairs = gw.list_feature_names()
         if len(feature_pairs) < 2:
@@ -500,7 +510,7 @@ class SimilarityService:
             # 共起ペアを取得し、reason=co_occurrence で登録
             try:
                 cooc = gw.get_cooccurrence_for_feature(fid, limit=DEFAULT_SIMILAR_LIMIT)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "similarity: get_cooccurrence_for_feature failed",
                     extra={"run_id": run_id, "feature_id": fid},
@@ -529,7 +539,7 @@ class SimilarityService:
             # 文字列類似: 編集距離 <= 2 の機能名を score = 1 - d/max_len で出す
             try:
                 matches = index.query(name, max_distance=2)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception(
                     "similarity: edit_distance query failed",
                     extra={"run_id": run_id, "feature_id": fid},

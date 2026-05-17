@@ -99,7 +99,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "N802", "N803", "E501"]
+"tests/**" = ["S", "N802", "N803", "E501", "RUF002", "RUF003"]
 "tools/**" = ["S"]
 # FastAPI handlers では Depends(...) を引数 default に置くのが標準パターン
 # RUF002/RUF003: 日本語 docstring/コメント内の数学記号 (×) は意図通り
@@ -113,6 +113,10 @@ ignore = [
 "src/feature_locator/api/schemas/errors.py" = ["N818"]
 # X-FL-Token は token ヘッダ「名」、機密値ではない
 "src/feature_locator/api/constants.py" = ["S105"]
+# Alembic migrations は SQL 文字列が長くなりがち。読みやすさのため E501 を許容
+"src/feature_locator/db/migrations/**" = ["E501"]
+# infrastructure/__init__.py: ADR-014 説明 docstring 行は分割しない方が読みやすい
+"src/feature_locator/infrastructure/__init__.py" = ["E501"]
 
 [tool.ruff.format]
 quote-style = "double"

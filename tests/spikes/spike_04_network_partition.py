@@ -13,13 +13,10 @@
 from __future__ import annotations
 
 import logging
-import socket
-import time
 from dataclasses import dataclass, field
 from enum import Enum
 
 import pytest
-
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +91,7 @@ class CircuitBreaker:
 
         try:
             result = backend.call()
-        except (TimeoutError, socket.timeout) as exc:
+        except TimeoutError as exc:
             self.consecutive_failures += 1
             if (
                 self.state == CircuitState.CLOSED
@@ -124,15 +121,13 @@ def test_circuit_breaker_opens_after_3_failures(fake_clock, write_verdict) -> No
     backend = FakeBackend(fail_after=0)
     cb = CircuitBreaker(failure_threshold=3, recovery_timeout=60.0)
 
-    open_at: float | None = None
-    for i in range(5):
+    for _ in range(5):
         fake_clock.advance(1.0)
         try:
             cb.call(backend, now=fake_clock.now())
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             pass
         except RuntimeError:
-            open_at = fake_clock.now()
             break
 
     assert cb.state == CircuitState.OPEN, (

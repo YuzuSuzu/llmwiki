@@ -71,7 +71,7 @@ class L1BitmapCache:
             self.store[sid] = bm
             fut.set_result(bm)
             return bm
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             fut.set_exception(exc)
             raise
         finally:

@@ -120,7 +120,7 @@ class LocalFsBackend:
     def open_read_stream(self, source_path: str) -> BinaryIO:
         """読取専用ストリームを開く。呼出側で必ず close すること。"""
         p = Path(source_path)
-        return p.open("rb")  # type: ignore[return-value]
+        return p.open("rb")
 
     def get_metadata(self, source_path: str) -> LocalFileMetadata:
         """メタデータのみ取得 (本体は読まない)。

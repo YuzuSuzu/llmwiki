@@ -134,8 +134,9 @@ def insert_audit_row(engine: Engine, entry: AuditInsert) -> int:
 
 def get_last_audit_row(engine: Engine) -> AuditRow | None:
     """最新行 (``audit_id DESC LIMIT 1``) を取得。hash chain の prev_hash 源泉。"""
+    # S608 (SQL injection) 偽陽性: _SELECT_COLUMNS は固定 column 名定数のみ
     sql = text(
-        f"SELECT {_SELECT_COLUMNS} FROM audit_log "
+        f"SELECT {_SELECT_COLUMNS} FROM audit_log "  # noqa: S608
         "ORDER BY audit_id DESC LIMIT 1"
     )
     with engine.connect() as conn:
@@ -153,11 +154,11 @@ def iter_audit_rows(
         from_id: 検証開始 ``audit_id`` (None なら全件)。
     """
     if from_id is None:
-        sql = text(f"SELECT {_SELECT_COLUMNS} FROM audit_log ORDER BY audit_id ASC")
+        sql = text(f"SELECT {_SELECT_COLUMNS} FROM audit_log ORDER BY audit_id ASC")  # noqa: S608
         params: dict[str, int] = {}
     else:
         sql = text(
-            f"SELECT {_SELECT_COLUMNS} FROM audit_log "
+            f"SELECT {_SELECT_COLUMNS} FROM audit_log "  # noqa: S608
             "WHERE audit_id >= :from_id ORDER BY audit_id ASC"
         )
         params = {"from_id": int(from_id)}

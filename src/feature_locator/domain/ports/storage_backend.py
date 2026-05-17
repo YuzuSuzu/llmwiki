@@ -11,9 +11,9 @@ ADR-011 Read-Only Source Policy: target_roots は厳格に読取専用。
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime
-from pathlib import PurePath
-from typing import BinaryIO, Iterator, Protocol
+from typing import BinaryIO, Protocol
 
 
 class FileMetadata(Protocol):

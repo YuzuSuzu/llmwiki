@@ -105,4 +105,4 @@ class TestResolveClientIp:
             "client": None,
         }
         request = Request(scope=cast(dict, scope))
-        assert _resolve_client_ip(request) == "0.0.0.0"  # noqa: S104
+        assert _resolve_client_ip(request) == "0.0.0.0"

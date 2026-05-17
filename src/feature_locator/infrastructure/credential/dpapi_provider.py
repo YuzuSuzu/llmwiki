@@ -30,7 +30,7 @@ _PYWIN32_CRYPT_AVAILABLE: bool = False
 _win32crypt: Any = None
 
 try:
-    import win32crypt as _win32crypt_module  # type: ignore[import-not-found]
+    import win32crypt as _win32crypt_module
 
     _win32crypt = _win32crypt_module
     _PYWIN32_CRYPT_AVAILABLE = True
@@ -133,7 +133,7 @@ class DpapiCredentialProvider:
             _desc, data = _win32crypt.CryptUnprotectData(
                 blob, entropy, None, None, _CRYPTPROTECT_UI_FORBIDDEN
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(f"CryptUnprotectData failed: {exc}") from exc
         return bytes(data)
 

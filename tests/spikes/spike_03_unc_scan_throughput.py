@@ -26,7 +26,6 @@ from pathlib import Path
 
 import pytest
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -140,7 +139,7 @@ def test_unc_scan_when_smb_available(write_verdict) -> None:
         try:
             sock = socket.create_connection((host, 445), timeout=2)
             sock.close()
-        except (OSError, socket.timeout) as exc:
+        except (TimeoutError, OSError) as exc:
             pytest.skip(f"SMB host {host}:445 到達不可 ({exc})")
 
     start = time.perf_counter()

@@ -19,9 +19,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy.engine import Engine
+
+if TYPE_CHECKING:
+    from feature_locator.similarity.db_gateways import SqlAlchemySimilarityGateway
 
 from feature_locator.application.similarity_service import (
     DEFAULT_IMPACT_LIMIT,
@@ -284,8 +287,8 @@ class ImpactAnalysisService:
 
     # ------------------------------------------------------------------
     def _resolve_feature(
-        self, gw, feature_ref: int | str
-    ) -> tuple[int, str] | None:  # type: ignore[no-untyped-def]
+        self, gw: SqlAlchemySimilarityGateway, feature_ref: int | str
+    ) -> tuple[int, str] | None:
         """``int`` / ``str`` どちらでも feature を解決する。"""
         if isinstance(feature_ref, int) or (
             isinstance(feature_ref, str) and feature_ref.isdigit()
@@ -303,7 +306,7 @@ class ImpactAnalysisService:
             return _AclFilter.disabled()
         try:
             visible = self._resolve_visible_sync(requesting_sid)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning(
                 "impact-analysis acl filter failed; treat as empty",
                 extra={"error": str(exc)},

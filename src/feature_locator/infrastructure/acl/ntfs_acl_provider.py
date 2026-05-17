@@ -31,8 +31,8 @@ _win32security: Any = None
 _ntsecuritycon: Any = None
 
 try:
-    import ntsecuritycon as _ntsecuritycon_module  # type: ignore[import-not-found]
-    import win32security as _win32security_module  # type: ignore[import-not-found]
+    import ntsecuritycon as _ntsecuritycon_module
+    import win32security as _win32security_module
 
     _win32security = _win32security_module
     _ntsecuritycon = _ntsecuritycon_module

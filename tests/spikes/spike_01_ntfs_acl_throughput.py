@@ -67,7 +67,7 @@ def get_effective_rights(path: str, sid_str: str) -> int:
     allow_mask = 0
     deny_mask = 0
     for i in range(dacl.GetAceCount()):
-        ace_type, ace_flags, mask, ace_sid = _unpack_ace(dacl.GetAce(i))
+        ace_type, _ace_flags, mask, ace_sid = _unpack_ace(dacl.GetAce(i))
         if ace_sid != target_sid:
             # 簡略化: グループメンバーシップは無視 (ユーザ SID 直指定 ACE のみ評価).
             # 実機では LookupAccountSid + token group 解決が必要.

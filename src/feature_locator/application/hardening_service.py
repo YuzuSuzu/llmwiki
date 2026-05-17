@@ -199,7 +199,7 @@ class SidReuseDetectionJob:
             try:
                 if not self._detector.is_reused(sid):
                     continue
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning(
                     "SID reuse check failed",
                     extra={"sid": sid, "error": str(exc)},

@@ -115,7 +115,7 @@ def get_search_service(
 
 def get_ask_services(
     container: AppContainer = Depends(get_container),
-) -> "AskServices | None":
+) -> AskServices | None:
     """``AskServices`` を返す (未設定なら ``None``、T14 Phase 8)。"""
     return container.ask_services
 

@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from feature_locator.infrastructure.credential.dpapi_provider import (
+    _PYWIN32_CRYPT_AVAILABLE,
     DpapiCredentialProvider,
     FakeCredentialProvider,
-    _PYWIN32_CRYPT_AVAILABLE,
 )
 
 

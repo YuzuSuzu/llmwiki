@@ -12,9 +12,9 @@
 
 from feature_locator.domain.ports.acl_provider import AclProvider, SidReuseDetector
 from feature_locator.domain.ports.converter import (
-    Converter,
     ConversionErrorKind,
     ConversionResult,
+    Converter,
 )
 from feature_locator.domain.ports.edit_distance import EditDistanceIndex
 from feature_locator.domain.ports.feature_extractor import FeatureExtractor

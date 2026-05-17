@@ -6,7 +6,8 @@ PoC 実装: Fts5LexicalEngine
 
 from __future__ import annotations
 
-from typing import Protocol, Sequence
+from collections.abc import Sequence
+from typing import Protocol
 
 
 class SearchHit(Protocol):

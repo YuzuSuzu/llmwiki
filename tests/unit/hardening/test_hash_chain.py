@@ -114,7 +114,7 @@ class TestTamperDetection:
         )
 
         # 直接 UPDATE で改ざん (allowed=1 → 0 に書き換え、CHECK 制約回避)
-        engine = audit_gateway._engine  # noqa: SLF001
+        engine = audit_gateway._engine
         with engine.begin() as conn:
             conn.execute(
                 text("UPDATE audit_log SET allowed=0 WHERE audit_id=1")
@@ -138,7 +138,7 @@ class TestTamperDetection:
             resource_id=None, allowed=True,
         )
 
-        engine = audit_gateway._engine  # noqa: SLF001
+        engine = audit_gateway._engine
         with engine.begin() as conn:
             conn.execute(
                 text(

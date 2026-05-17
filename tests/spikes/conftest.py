@@ -14,11 +14,10 @@ import logging
 import os
 import random
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import pytest
-
 
 logger = logging.getLogger(__name__)
 

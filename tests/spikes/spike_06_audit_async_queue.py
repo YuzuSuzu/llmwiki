@@ -48,7 +48,7 @@ class AuditQueue:
 
     MAX_DEPTH = 1000
 
-    def __init__(self, db: "aiosqlite.Connection") -> None:
+    def __init__(self, db: aiosqlite.Connection) -> None:
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=self.MAX_DEPTH)
         self.peak_depth = 0
         self.prev_hash = "0" * 64
@@ -76,7 +76,7 @@ class AuditQueue:
         while not self._stop:
             try:
                 event = await asyncio.wait_for(self.queue.get(), timeout=0.1)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if self._stop and self.queue.empty():
                     return
                 continue

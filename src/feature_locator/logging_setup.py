@@ -147,7 +147,7 @@ def _mask_path_in_message(message: str) -> str:
     return masked
 
 
-def _mask_extra_value(value: Any) -> Any:  # noqa: ANN401
+def _mask_extra_value(value: Any) -> Any:
     """``extra`` の値 1 つを hash 化する。型は str を優先、それ以外は str() 化。"""
     if value is None:
         return None
@@ -160,7 +160,7 @@ def _mask_extra_value(value: Any) -> Any:  # noqa: ANN401
     return _hash_value(str(value))
 
 
-def _redact(value: Any) -> str:  # noqa: ANN401
+def _redact(value: Any) -> str:
     """マスキング補助関数 (T16 Phase 9c、後方互換のため残置)。"""
     return _hash_value(str(value))
 

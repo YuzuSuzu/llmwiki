@@ -116,21 +116,22 @@ class SearchService:
                 毎リクエスト生成を解消する。
         """
         self._db_path = db_path or get_default_db_path()
-        # T24-M: AppContainer / orchestrator から共有 engine を注入する経路。
-        self._shared_engine: Engine | None = engine
+        # T24-M: AppContainer / orchestrator から共有 engine を注入する経路
+        # (test_engine_sharing.py が `_engine` attribute を直接検証)。
+        self._engine: Engine | None = engine
         # T24-L Round 2: 共有 engine が無い場合の lazy + request-level cache。
         # 1 API リクエスト中に search→total_matching が呼ばれるので
         # create_engine の繰り返しを避ける (μs 単位だが累積効果あり)。
         self._engine_cache: Engine | None = None
 
-    def _engine(self) -> Engine:
+    def _get_engine(self) -> Engine:
         """SQLAlchemy Engine を返す (T24-L+M 統合)。
 
         共有 engine (T24-M) が注入されていればそれを返す。無い場合は
         T24-L の lazy 生成 + cache を行う。
         """
-        if self._shared_engine is not None:
-            return self._shared_engine
+        if self._engine is not None:
+            return self._engine
         if self._engine_cache is None:
             self._engine_cache = create_app_engine(self._db_path)
         return self._engine_cache
@@ -143,7 +144,7 @@ class SearchService:
             SqlAlchemySimilarityGateway,
         )
 
-        return SqlAlchemySimilarityGateway(self._engine())
+        return SqlAlchemySimilarityGateway(self._get_engine())
 
     # ------------------------------------------------------------------
     # 内部 helper

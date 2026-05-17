@@ -30,11 +30,11 @@ from feature_locator.db.raw import (
     file_groups_repo,
 )
 from feature_locator.db.raw.feature_cooccurrence_repo import CooccurrenceUpsert
+from feature_locator.db.raw.feature_similarity_repo import SimilarityUpsert
 from feature_locator.db.raw.file_groups_repo import (
     FileForGroup,
     FileGroupRow,
 )
-from feature_locator.db.raw.feature_similarity_repo import SimilarityUpsert
 from feature_locator.domain.models.similarity import (
     CooccurrencePair,
     FileGroup,
@@ -238,6 +238,90 @@ class SqlAlchemySimilarityGateway:
         with self._engine.connect() as conn:
             rows = conn.execute(sql).fetchall()
         return [(int(r[0]), str(r[1])) for r in rows]
+
+    def fetch_visible_files_for_features(
+        self,
+        feature_ids: Sequence[int],
+        *,
+        visible_file_ids: set[int] | None,
+    ) -> dict[int, list[FileMetaRow]]:
+        """``feature_ids`` 群を 1 SQL でまとめて ``files`` JOIN し集約する。
+
+        T24-L: SearchService の N+1 (機能ごとに 1 query) を 1 query に置換する。
+
+        Args:
+            feature_ids: 対象 feature_id 列 (重複/空 OK)。
+            visible_file_ids: ACL で可視な file_id 集合。
+                ``None`` の場合は全 file が可視扱い。
+                空 set の場合は「誰も見えない」として空辞書を返す。
+
+        Returns:
+            ``{feature_id: [FileMetaRow, ...]}``。
+            ヒットしなかった feature_id はキーから除外される。
+        """
+        # 早期 return: 空入力
+        if not feature_ids:
+            return {}
+        # ACL で全件不可視
+        if visible_file_ids is not None and not visible_file_ids:
+            return {}
+
+        # 重複除去 + int 化 (順序は問わない)
+        unique_ids: list[int] = sorted({int(fid) for fid in feature_ids})
+        if not unique_ids:
+            return {}
+
+        # SQLite の SQLITE_MAX_VARIABLE_NUMBER (デフォルト 999) を尊重し、
+        # 大量 IN 句を chunk に分割して実行する。
+        # T24-L: 一般的に検索 1 ページの上位 K 件しか対象にしないので
+        # 通常は 1 chunk で完結するが、防御的に対応しておく。
+        chunk_size = 500
+        out: dict[int, list[FileMetaRow]] = {}
+        with self._engine.connect() as conn:
+            for start in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[start : start + chunk_size]
+                placeholders = ", ".join(f":id{i}" for i in range(len(chunk)))
+                params = {f"id{i}": fid for i, fid in enumerate(chunk)}
+                # placeholders は固定文字列 ":id<N>" のみで動的に組み立てる。
+                # 値は bind param 経由で渡すため SQL injection は発生しない。
+                # ruff S608 は f-string SQL を一律で検出するため明示的に noqa する。
+                sql = text(
+                    "SELECT DISTINCT m.feature_id, f.file_id, f.source_path, "  # noqa: S608
+                    "       f.file_name, f.folder_id, fo.label, f.modified_at, "
+                    "       f.classifier_category, f.file_group_id "
+                    "  FROM feature_mentions m "
+                    "  JOIN files f ON f.file_id = m.file_id "
+                    "  JOIN folders fo ON fo.folder_id = f.folder_id "
+                    f" WHERE m.feature_id IN ({placeholders}) "
+                    "   AND f.status = 'active' "
+                    " ORDER BY m.feature_id, f.file_id"
+                )
+                rows = conn.execute(sql, params).fetchall()
+                # 同一 (feature_id, file_id) ペアの重複 mention を防ぐため、
+                # SELECT DISTINCT だけでなくアプリ側でも file_id 重複検出する。
+                # (DISTINCT は全選択列に対して効くため、folder_label 等の差で
+                #  重複が漏れる可能性があるため二重防御)。
+                seen: dict[int, set[int]] = {}
+                for r in rows:
+                    fid = int(r[0])
+                    file_id = int(r[1])
+                    if visible_file_ids is not None and file_id not in visible_file_ids:
+                        continue
+                    if file_id in seen.setdefault(fid, set()):
+                        continue
+                    seen[fid].add(file_id)
+                    meta = FileMetaRow(
+                        file_id=file_id,
+                        source_path=str(r[2]),
+                        file_name=str(r[3]),
+                        folder_id=int(r[4]),
+                        folder_label=str(r[5]) if r[5] is not None else None,
+                        modified_at=str(r[6]) if r[6] is not None else None,
+                        classifier_category=str(r[7]) if r[7] is not None else None,
+                        file_group_id=int(r[8]) if r[8] is not None else None,
+                    )
+                    out.setdefault(fid, []).append(meta)
+        return out
 
     def get_archived_folder_ids(self) -> set[int]:
         """``folders.is_old_or_archive=1`` の ``folder_id`` 集合。"""

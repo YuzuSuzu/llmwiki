@@ -1,4 +1,4 @@
-"""機能検索ファサード (T12 Phase 6 / FR-08)。
+"""機能検索ファサード (T12 Phase 6 / FR-08、T24-L で N+1 解消)。
 
 設計判断:
     本サービスは Query API ハンドラから呼ばれるため ``application`` 層に置く。
@@ -6,10 +6,19 @@
     内部では既存 ``similarity.db_gateways.SqlAlchemySimilarityGateway``
     のみを使い、feature_id / canonical_name / file_count 等を返す。
 
-MVP 制限:
-    - FTS5 を使った高度なランキングは T17 で実装予定。
-    - 現在は ``canonical_name`` 部分一致 (case-insensitive) + ACL フィルタ。
-    - score は単純に「マッチ長 / 名前長」を用いる (将来 BM25 に差し替え可)。
+T24-L 改修ポイント (Option B 採用):
+    - 旧実装は機能ごとに ``fetch_files_for_feature(fid)`` を呼ぶ N+1 で、
+      features 数 N に対し N+1 SQL を発行していた。
+    - search() と total_matching() で同じ scan を 2 回繰り返していた。
+    - 改修後は (1) features 全件 1 SQL → (2) 候補 feature_ids を 1 SQL で
+      bulk JOIN という 2 query 構成にする (chunk 分割は db_gateway 内部)。
+    - 重複処理は ``_scored_candidates`` に集約し、search も total も
+      この内部メソッドを共有する。
+
+MVP 制限 (依然として残る):
+    - FTS5 を使った BM25 ranking は将来 (T25 以降) で実装予定。
+    - 現状は ``canonical_name`` 部分一致 (case-insensitive) + ACL フィルタ。
+    - score は単純に「マッチ長 / 名前長」を用いる。
 """
 
 from __future__ import annotations
@@ -17,15 +26,33 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlalchemy.engine import Engine
 
 from feature_locator.db.connection import create_app_engine, get_default_db_path
 
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
+
+    from feature_locator.similarity.db_gateways import (
+        SqlAlchemySimilarityGateway,
+    )
+
 logger = logging.getLogger(__name__)
 
 #: 1 機能あたりに紐づくファイル件数の上限 (重い JOIN を避ける)。
 PER_FEATURE_FILE_LIMIT: int = 200
+
+#: features 件数の警告閾値。これを超えると "in-memory scan" の遅延リスクが
+#: 出てくるため WARN ログを出して将来の FTS5 化を促す (NFR-P-01 の安全弁)。
+FEATURE_COUNT_WARN_THRESHOLD: int = 5_000
+
+#: total_matching 用に SQL JOIN を行う最大 candidate 数。
+#: 「LIKE 一致 features 数」が極端に多い (例: 全件マッチ) ケースで
+#: 1 SQL の IN 句を肥大化させないための上限。
+#: ACL filter のため、JOIN対象は score 上位 K 件 + pagination 範囲に限定する。
+_TOTAL_MATCHING_JOIN_CAP: int = 1_000
 
 
 @dataclass(frozen=True)
@@ -61,6 +88,15 @@ def _score(name: str, query: str) -> float:
     return 0.0
 
 
+@dataclass(frozen=True)
+class _Candidate:
+    """内部 DTO: scoring 済 1 件分。"""
+
+    score: float
+    feature_id: int
+    canonical_name: str
+
+
 class SearchService:
     """機能検索 (canonical_name LIKE + ACL フィルタ)。"""
 
@@ -80,12 +116,74 @@ class SearchService:
                 毎リクエスト生成を解消する。
         """
         self._db_path = db_path or get_default_db_path()
-        self._engine = engine
+        # T24-M: AppContainer / orchestrator から共有 engine を注入する経路。
+        self._shared_engine: Engine | None = engine
+        # T24-L Round 2: 共有 engine が無い場合の lazy + request-level cache。
+        # 1 API リクエスト中に search→total_matching が呼ばれるので
+        # create_engine の繰り返しを避ける (μs 単位だが累積効果あり)。
+        self._engine_cache: Engine | None = None
 
-    def _resolve_engine(self) -> Engine:
-        """共有 engine が無い場合のみ ``create_app_engine`` を呼ぶ (T24-M)。"""
-        return self._engine if self._engine is not None else create_app_engine(self._db_path)
+    def _engine(self) -> Engine:
+        """SQLAlchemy Engine を返す (T24-L+M 統合)。
 
+        共有 engine (T24-M) が注入されていればそれを返す。無い場合は
+        T24-L の lazy 生成 + cache を行う。
+        """
+        if self._shared_engine is not None:
+            return self._shared_engine
+        if self._engine_cache is None:
+            self._engine_cache = create_app_engine(self._db_path)
+        return self._engine_cache
+
+    def _gateway(self) -> SqlAlchemySimilarityGateway:
+        """SqlAlchemySimilarityGateway を返す (engine 再利用)。"""
+        # import-linter: application は db.raw に依存禁止だが similarity.db_gateways
+        # は許可されている (既存設計と整合)。
+        from feature_locator.similarity.db_gateways import (
+            SqlAlchemySimilarityGateway,
+        )
+
+        return SqlAlchemySimilarityGateway(self._engine())
+
+    # ------------------------------------------------------------------
+    # 内部 helper
+    # ------------------------------------------------------------------
+    def _scored_candidates(self, query: str) -> list[_Candidate]:
+        """``query`` にマッチする features を score 降順で返す。
+
+        T24-L: search/total_matching が共通利用するため抽出。
+        DB へのアクセスは features 全件 1 SQL のみ。
+        """
+        if not query:
+            return []
+        gw = self._gateway()
+        all_features = gw.list_feature_names()
+        if len(all_features) >= FEATURE_COUNT_WARN_THRESHOLD:
+            # 構造化ログで早期警告 (FTS5 化を T25 以降で検討するきっかけ)。
+            logger.warning(
+                "search_service.features_above_threshold",
+                extra={
+                    "feature_count": len(all_features),
+                    "threshold": FEATURE_COUNT_WARN_THRESHOLD,
+                    "note": "consider FTS5 BM25 migration (T24-L follow-up)",
+                },
+            )
+
+        # Python 側で in-memory scoring。features 数が数千なら μs オーダ。
+        # 将来的に FTS5 化したら DB 側にこのループを移譲する。
+        candidates: list[_Candidate] = []
+        for fid, name in all_features:
+            sc = _score(name, query)
+            if sc <= 0.0:
+                continue
+            candidates.append(_Candidate(score=sc, feature_id=int(fid), canonical_name=name))
+        # score 降順、tie-break は feature_id 昇順 (既存挙動を保持)
+        candidates.sort(key=lambda c: (-c.score, c.feature_id))
+        return candidates
+
+    # ------------------------------------------------------------------
+    # public API
+    # ------------------------------------------------------------------
     def search(
         self,
         query: str,
@@ -105,45 +203,52 @@ class SearchService:
         Returns:
             score 降順の ``FeatureHit`` リスト。
         """
+        # ガード節: 空クエリ・非正限界
         if not query:
             return []
-        engine = self._resolve_engine()
-        from feature_locator.similarity.db_gateways import (
-            SqlAlchemySimilarityGateway,
+        if limit <= 0:
+            return []
+
+        candidates = self._scored_candidates(query)
+        if not candidates:
+            return []
+
+        # ACL fast-path: 空 set ならどれも見えない (visible_file_ids が None でない場合のみ)。
+        if visible_file_ids is not None and not visible_file_ids:
+            return []
+
+        # pagination 適用 (in-memory)。ACL filter で結果が削られる可能性があるため
+        # offset+limit を超えるバッファを確保する案もあるが、現状仕様 (旧実装) は
+        # 「ACL で弾かれた件は skip」だったため同じ挙動を維持する。
+        page = candidates[offset : offset + limit]
+        if not page:
+            return []
+
+        # T24-L コア: 候補 feature_ids を 1 SQL でまとめて files JOIN する。
+        gw = self._gateway()
+        feature_ids = [c.feature_id for c in page]
+        files_by_feature = gw.fetch_visible_files_for_features(
+            feature_ids, visible_file_ids=visible_file_ids
         )
 
-        gw = SqlAlchemySimilarityGateway(engine)
-        all_features = gw.list_feature_names()
-        scored: list[tuple[float, int, str]] = []
-        for fid, name in all_features:
-            sc = _score(name, query)
-            if sc <= 0.0:
-                continue
-            scored.append((sc, fid, name))
-        scored.sort(key=lambda t: (-t[0], t[1]))
-
-        # offset + limit 適用 (in-memory)
-        page = scored[offset : offset + limit]
         hits: list[FeatureHit] = []
-        for sc, fid, name in page:
-            files = gw.fetch_files_for_feature(fid)
-            allowed = [
-                f
-                for f in files
-                if visible_file_ids is None or f.file_id in visible_file_ids
-            ]
-            if not allowed and visible_file_ids is not None:
-                # ACL で全て弾かれたら結果から除外
+        for cand in page:
+            files = files_by_feature.get(cand.feature_id, [])
+            # 旧実装互換: visible_file_ids が指定されており、その feature の
+            # 可視ファイルが 0 件なら結果から除外する。
+            # visible_file_ids が None (全可視) の場合は、mentions が無いなど
+            # で files が空でもヒットとして返す (旧挙動)。
+            if visible_file_ids is not None and not files:
                 continue
             labels = tuple(
-                sorted({f.folder_label for f in allowed if f.folder_label})
+                sorted({f.folder_label for f in files if f.folder_label})
             )
             hits.append(
                 FeatureHit(
-                    feature_id=int(fid),
-                    canonical_name=name,
-                    score=float(sc),
-                    file_count=min(len(allowed), PER_FEATURE_FILE_LIMIT),
+                    feature_id=cand.feature_id,
+                    canonical_name=cand.canonical_name,
+                    score=float(cand.score),
+                    file_count=min(len(files), PER_FEATURE_FILE_LIMIT),
                     project_labels=labels,
                     snippet=None,
                 )
@@ -153,26 +258,46 @@ class SearchService:
     def total_matching(
         self, query: str, *, visible_file_ids: set[int] | None
     ) -> int:
-        """総一致件数 (cursor pagination の表示用、ACL 反映)。"""
+        """総一致件数 (cursor pagination の表示用、ACL 反映)。
+
+        T24-L 改修: 重複 loop を排し、search() と同じ ``_scored_candidates`` を
+        共有する。ACL 反映が必要な場合のみ追加で bulk JOIN を 1 回発行する。
+        """
         if not query:
             return 0
-        engine = self._resolve_engine()
-        from feature_locator.similarity.db_gateways import (
-            SqlAlchemySimilarityGateway,
-        )
+        candidates = self._scored_candidates(query)
+        if not candidates:
+            return 0
+        # ACL なし: candidate 件数がそのまま total
+        if visible_file_ids is None:
+            return len(candidates)
+        if not visible_file_ids:
+            return 0
 
-        gw = SqlAlchemySimilarityGateway(engine)
-        total = 0
-        for fid, name in gw.list_feature_names():
-            if _score(name, query) <= 0.0:
-                continue
-            if visible_file_ids is None:
-                total += 1
-            else:
-                files = gw.fetch_files_for_feature(fid)
-                if any(f.file_id in visible_file_ids for f in files):
-                    total += 1
-        return total
+        # ACL あり: 上限を設けて bulk JOIN で「可視 file を 1 件以上持つ」
+        # feature を数える。pagination の表示用なので「上限 + 'N+' 表現」も
+        # 将来オプションだが、現状仕様は正確な件数を返すため上限まで集計する。
+        gw = self._gateway()
+
+        # candidate が多すぎる場合は cap を設ける (NFR-P-01 安全弁)。
+        # cap 超過時は cap までを集計し WARN ログを出す。
+        target = candidates
+        if len(target) > _TOTAL_MATCHING_JOIN_CAP:
+            logger.warning(
+                "search_service.total_matching_truncated",
+                extra={
+                    "matched_features": len(target),
+                    "cap": _TOTAL_MATCHING_JOIN_CAP,
+                },
+            )
+            target = target[:_TOTAL_MATCHING_JOIN_CAP]
+
+        files_by_feature = gw.fetch_visible_files_for_features(
+            [c.feature_id for c in target],
+            visible_file_ids=visible_file_ids,
+        )
+        # 「files が 1 件以上」=「ACL で可視」
+        return sum(1 for c in target if files_by_feature.get(c.feature_id))
 
 
 def search_service_from_db_path(
@@ -198,6 +323,7 @@ def search_service_from_engine(
 
 
 __all__ = [
+    "FEATURE_COUNT_WARN_THRESHOLD",
     "PER_FEATURE_FILE_LIMIT",
     "FeatureHit",
     "SearchService",

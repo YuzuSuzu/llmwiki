@@ -85,3 +85,6 @@ site/
 
 # Claude Code local state (ScheduleWakeup lock 等)
 .claude/
+
+# Playwright MCP セッション一時ファイル (T24-C verification artifacts)
+.playwright-mcp/

@@ -147,34 +147,46 @@ Get-ChildItem src\feature_locator\db\migrations\versions\*.py |
 
 ---
 
-## 5. Step 3: pywin32 (win32crypt) 利用可否 (必須・本番)
+## 5. Step 3: pywin32 (win32crypt / win32security) 利用可否 (必須・本番)
 
 ### 5.1 何をするか
 
-TOTP secret を DPAPI で暗号化保管する `DpapiCredentialProvider` が利用可能なことを確認する。`FL_ENV=production` で起動する場合、`_require_production_dpapi()` が pywin32 未導入を検知して `RuntimeError` で停止する。
+TOTP secret を DPAPI で暗号化保管する `DpapiCredentialProvider`、および NTFS ACL を取得する `NtfsAclProvider` が利用可能なことを確認する。`FL_ENV=production` で起動する場合、`_require_production_dpapi()` が pywin32 未導入を検知して `RuntimeError` で停止する。
+
+**1 行ヘルスチェック (DPAPI + NTFS ACL):**
 
 ```powershell
-.\.venv\Scripts\python.exe -c "import win32crypt; print('pywin32 OK', win32crypt.__file__)"
+.\.venv\Scripts\python.exe -c "import win32crypt, win32security, ntsecuritycon; print('pywin32 OK', win32crypt.__file__)"
+```
+
+**DPAPI ラウンドトリップ確認 (import が通っても DPAPI master key 不備で protect が失敗するケースを検出):**
+
+```powershell
+.\.venv\Scripts\python.exe -c "from feature_locator.infrastructure.credential.dpapi_provider import DpapiCredentialProvider; p = DpapiCredentialProvider(); plain = b'preflight-check'; assert p.unprotect(p.protect(plain, scope='machine')) == plain; print('DPAPI roundtrip OK')"
 ```
 
 ### 5.2 期待出力
 
 ```
 pywin32 OK C:\work\llmwiki\.venv\Lib\site-packages\win32\win32crypt.pyd
+DPAPI roundtrip OK
 ```
 
-### 5.3 失敗時の対応
+`win32crypt.__file__` のパスが **venv 配下** (`.venv\Lib\site-packages\win32\`) を指していること。global Python / conda 配下を指していた場合は `doc/runbooks/pywin32_setup.md` §7.2 / §7.3 を参照。
+
+### 5.3 失敗時の対応 (要約)
 
 ```powershell
-.\.venv\Scripts\pip.exe install "pywin32>=306"
+.\.venv\Scripts\pip.exe install -e ".[windows]"
 # pywin32 の DLL 登録 (管理者 PowerShell が必要)
 .\.venv\Scripts\python.exe .\.venv\Scripts\pywin32_postinstall.py -install
 ```
 
-インストール後に再度 §5.1 のコマンドを実行し、`win32crypt` モジュールがロードできることを確認する。
+詳細手順とトラブルシュート (post-install 非管理者実行 / conda 衝突 / venv-global 混在 / Python マイナーアップグレード / Defender 隔離 / `migrate-totp` ガード) は **`doc/runbooks/pywin32_setup.md`** に集約する。本 Step で 1 つでも FAIL した場合は Pre-flight を中断し、pywin32_setup.md §4〜§7 を順に実施してから本 Step を再実行する。
 
 ### 5.4 関連
 
+- `doc/runbooks/pywin32_setup.md` (T24-G、pywin32 セットアップ詳細手順、Issue #4 対応の中核)
 - `doc/output/53_t24c_serve_verification.md` Issue #4 (pywin32 未インストールによる本番 guard 抵触)
 - `doc/runbooks/dpapi_key_rotation.md` (DPAPI 失効時の復旧)
 
@@ -346,7 +358,8 @@ total: 1
 ```
 [ ] Step 1: alembic upgrade head が exit 0 で完了
 [ ] Step 2: alembic current が `0003_add_audit_viewer_role (head)` (※ 最新 revision)
-[ ] Step 3: python -c "import win32crypt" が成功
+[ ] Step 3a: python -c "import win32crypt, win32security, ntsecuritycon" が成功 (venv 配下のパス)
+[ ] Step 3b: DpapiCredentialProvider.protect/unprotect ラウンドトリップが "DPAPI roundtrip OK"
 [ ] Step 4: config 読み込みで target_roots が想定どおり
 [ ] Step 5: feature_acls / file_acls の件数 > 0 (scripts/check_acl_synced.py で ok=true、詳細は doc/runbooks/acl_sync.md)
 [ ] Step 6: GET /health が 200 OK
@@ -361,6 +374,7 @@ total: 1
 - `doc/output/53_t24c_serve_verification.md` (Issue #1 検出元、本 Runbook を生成した検証レポート)
 - `doc/output/52_t22_deployment_report.md` (T22 本番デプロイ報告、§7 残作業に本 Runbook を追加)
 - `doc/runbooks/t22_nfr_handoff.md` (NFR 引き継ぎ、サインオフ手順)
+- `doc/runbooks/pywin32_setup.md` (T24-G、pywin32 セットアップ詳細、Step 3 から呼び出し)
 - `doc/runbooks/dpapi_key_rotation.md` (DPAPI 失効時の復旧)
 - `doc/runbooks/acl_sync.md` (T24-F、Issue #3 対応、Step 5 の詳細手順)
 - `scripts/check_acl_synced.py` (Step 5 の自動化スクリプト、T24-F)

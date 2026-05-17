@@ -102,6 +102,7 @@
 | 5 | 第三者独立監査 (社内 CISO 室 or 外部監査法人) | CISO 室 | T22-2 週 |
 | 6 | **Pre-flight Runbook (`doc/runbooks/preflight_checks.md`) を運用フローに組み込む** (T24-E 追加) | DevOps + デプロイ担当 | 即時 |
 | 7 | **ACL 同期 Runbook (`doc/runbooks/acl_sync.md`) を deploy script に組み込む** (T24-F 追加、Issue #3 対応) | DevOps + デプロイ担当 | 即時 |
+| 8 | **pywin32 セットアップ Runbook (`doc/runbooks/pywin32_setup.md`) を本番ホスト構築 SOP に組み込む** (T24-G 追加、Issue #4) | DevOps + 社内 IT | 即時 |
 
 ## 7a. Errata: Issue #1 (T24-C で発覚した migration 適用漏れ)
 
@@ -152,6 +153,31 @@ T22-A 本番 scan + extract 完了後、`feature-locator serve` 経由の Web UI
 - `DAILY_PHASES` に `acl-sync` を追加する (`acl_sync.md` §9 AS-1)。または `ScannerService` 内部で `AclSyncRunner.run_full_sync()` を呼ぶ統合実装に変更する。
 - `acl.fail_mode` 設定を `Config` クラスに取り込み、実装で実際に分岐させる (`acl_sync.md` §9 AS-2)。現状は YAML に書かれているが実装で参照されていない (Fail Closed はハードコード)。
 - 「`file_acls` が完全に空」と「権限的に空」を実装で区別し、空の場合は警告ログ + メトリクス計上する (`acl_sync.md` §9 AS-5)。
+
+## 7c. Errata: Issue #4 (T24-C で発覚した pywin32 未インストール)
+
+> **追記日**: 2026-05-17 (T24-G)
+> **発見契機**: `doc/output/53_t24c_serve_verification.md` §5 Issue #4
+
+### 7c.1 事象
+
+T24-C 検証ホストの venv で `pywin32 (win32crypt) not available; DpapiCredentialProvider disabled` 警告が発生。`FL_ENV` 未設定で起動したため本検証は通過したが、本番起動 (`FL_ENV=production`) 時は `_require_production_dpapi()` が `RuntimeError: FL_ENV=production requires pywin32 (win32crypt) to be installed; ...` を送出し uvicorn が立ち上がらない。pywin32 が無いと DPAPI による TOTP secret 保護のみならず、`NtfsAclProvider` (NTFS ACL 取得) / `LookupAccountSidResolver` (SID 解決) も不動作となるため、本番運用上の前提を満たさない。
+
+### 7c.2 本報告書 §2 / §7 との不整合
+
+本報告書 §2 の T22-A バッチ実行結果表 (alembic upgrade / scan / extract 等) は **pywin32 が前提として導入済の Windows 11 ローカル** で計測されたものだが、`pywin32` の導入手順は本報告書および §7 残作業の表にも明示されていなかった。pyproject.toml には `[project.optional-dependencies] windows = ["pywin32>=306; sys_platform == 'win32'"]` として依存定義済 (T16 以来) だが、本番ホストで `pip install -e ".[windows]"` を実行する手順が runbook 化されていなかった。
+
+### 7c.3 是正措置 (T24-G で実施済)
+
+1. **新規 Runbook 起票**: `doc/runbooks/pywin32_setup.md` を作成。インストール / post-install / 検証 / DPAPI ラウンドトリップ / トラブルシュート (post-install 非管理者 / conda 衝突 / venv-global 混在 / Python マイナーアップグレード / Defender 隔離) / production guard との関係を集約。
+2. **既存 Runbook 補強**: `doc/runbooks/preflight_checks.md` Step 3 に `win32security` / `ntsecuritycon` の import 確認、および `DpapiCredentialProvider.protect/unprotect` ラウンドトリップ確認 (Step 3b) を追加。printable チェックリストも 3a/3b に分離。
+3. **本報告書補強**: 本 §7c を errata として追加。
+
+### 7c.4 同様の事故を防ぐための恒久対策
+
+- 本番ホスト構築 SOP に `pip install -e ".[windows]"` + `pywin32_postinstall.py -install` (管理者 PowerShell) を **必須 Step** として組み込む。
+- CI (`.github/workflows/ci.yml`) は既に `pip install -e ".[dev,windows]"` を採用済 (Windows runner)。CI 緑は本番ホストでの pywin32 動作の必要条件 (十分条件ではない、Defender / SID 等の環境差は残る)。
+- pyproject.toml の依存定義は **現状の `[windows]` extras のまま維持**。main 依存に昇格しないのは、Linux CI (a11y-axe / tailwind-build / wiki-visibility-check) で `sys_platform == 'win32'` マーカーが効くものの、誤って `pip install -e .` のみで本番 install されたケースを検出可能にする (本番では `.[windows]` を **明示** することが運用上の gate 兼用) ため。
 
 ## 8. 将来課題 (T22 範囲外)
 

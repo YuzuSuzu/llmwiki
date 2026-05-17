@@ -23,10 +23,355 @@ app: typer.Typer = typer.Typer(
 # -----------------------------------------------------------------------------
 # 運用系（バッチ / スキャン）
 # -----------------------------------------------------------------------------
+
+
+# daily オーケストレータの phase 名 (実行順)。
+# Application 層サービスを直接呼ぶ (CLI から CLI を呼ばない)。
+DAILY_PHASES: tuple[str, ...] = (
+    "scan",
+    "convert",
+    "index",
+    "extract",
+    "similarity",
+    "update-wiki",
+)
+
+
+def _daily_run_id() -> str:
+    """daily 実行用 run_id (``daily-<uuid12>``)。"""
+    import uuid
+
+    return f"daily-{uuid.uuid4().hex[:12]}"
+
+
+def _daily_phase_runner(
+    phase: str,
+    cfg_path: Path,
+    *,
+    db_path: Path | None,
+    wiki_dir: Path | None,
+) -> object:
+    """phase 名に応じて Application 層 service.run_once() を呼ぶ dispatcher。
+
+    Args:
+        phase: ``DAILY_PHASES`` のいずれか。
+        cfg_path: ``config.yaml`` 絶対パス (caller で resolve 済)。
+        db_path: ``state/index.db`` 上書き (任意)。
+        wiki_dir: ``state/wiki`` 上書き (update-wiki 専用、それ以外は無視)。
+
+    Returns:
+        各サービスの Report dataclass。``index`` は ``dict[str, int]``。
+
+    Raises:
+        ValueError: 未知の ``phase``。
+    """
+    # 遅延 import で CLI 起動コストを抑える (T07 起動 ≤ 2s NFR-P-04)。
+    from feature_locator.application.converter_service import ConverterService
+    from feature_locator.application.extractor_service import ExtractorService
+    from feature_locator.application.scanner_service import ScannerService
+    from feature_locator.application.similarity_service import SimilarityService
+    from feature_locator.application.wiki_service import WikiService
+
+    db_str = str(db_path) if db_path else None
+
+    if phase == "scan":
+        return ScannerService.from_config_path(cfg_path, db_path=db_str).run_once()
+    if phase == "convert":
+        return ConverterService.from_config_path(cfg_path, db_path=db_str).run_once()
+    if phase == "index":
+        # ``index`` は raw_fts 整合性チェック (戻り値 dict)。run_once ではなく
+        # 既存 ``index`` CLI と同じく ``verify_fts_consistency`` を呼ぶ。
+        return ExtractorService.from_config_path(
+            cfg_path, db_path=db_str
+        ).verify_fts_consistency()
+    if phase == "extract":
+        return ExtractorService.from_config_path(cfg_path, db_path=db_str).run_once()
+    if phase == "similarity":
+        return SimilarityService.from_config_path(cfg_path, db_path=db_str).run_once()
+    if phase == "update-wiki":
+        return WikiService.from_config_path(
+            cfg_path,
+            db_path=db_str,
+            wiki_dir=Path(wiki_dir) if wiki_dir else None,
+        ).run_once()
+    raise ValueError(f"unknown daily phase: {phase!r}")
+
+
+def _phase_result_to_dict(phase: str, report: object) -> dict[str, object]:
+    """各 phase の Report dataclass を JSON 出力用 dict に整形する。
+
+    既存の単独サブコマンド (scan / convert / extract / similarity / update-wiki /
+    index) が echo している JSON スキーマと同じ形に揃え、運用上のログ互換性を保つ。
+    """
+    if phase == "scan":
+        return {
+            "run_id": report.run_id,  # type: ignore[attr-defined]
+            "db_path": report.db_path,  # type: ignore[attr-defined]
+            "added": report.added,  # type: ignore[attr-defined]
+            "modified": report.modified,  # type: ignore[attr-defined]
+            "deleted": report.deleted,  # type: ignore[attr-defined]
+            "unchanged": report.unchanged,  # type: ignore[attr-defined]
+            "errors": len(report.errors),  # type: ignore[attr-defined]
+            "roots_scanned": list(report.roots_scanned),  # type: ignore[attr-defined]
+        }
+    if phase == "convert":
+        return {
+            "run_id": report.run_id,  # type: ignore[attr-defined]
+            "converted": report.converted,  # type: ignore[attr-defined]
+            "skipped": report.skipped,  # type: ignore[attr-defined]
+            "failed": report.failed,  # type: ignore[attr-defined]
+            "errors": len(report.errors),  # type: ignore[attr-defined]
+            "output_dir": report.output_dir,  # type: ignore[attr-defined]
+        }
+    if phase == "index":
+        # report は dict[str, int] (verify_fts_consistency の戻り値)。
+        # 想定外型でもエラーにせず空辞書化 (caller の _phase_has_errors が
+        # 失敗扱いにする責務を持つため、ここではフォーマット責務に専念)。
+        if isinstance(report, dict):
+            return {str(k): v for k, v in report.items()}
+        return {}
+    if phase == "extract":
+        return {
+            "run_id": report.run_id,  # type: ignore[attr-defined]
+            "files_processed": report.files_processed,  # type: ignore[attr-defined]
+            "features_added": report.features_added,  # type: ignore[attr-defined]
+            "mentions_added": report.mentions_added,  # type: ignore[attr-defined]
+            "errors": len(report.errors),  # type: ignore[attr-defined]
+        }
+    if phase == "similarity":
+        return {
+            "run_id": report.run_id,  # type: ignore[attr-defined]
+            "groups_created": report.groups_created,  # type: ignore[attr-defined]
+            "cooccurrence_pairs": report.cooccurrence_pairs,  # type: ignore[attr-defined]
+            "similarity_pairs": report.similarity_pairs,  # type: ignore[attr-defined]
+            "errors": len(report.errors),  # type: ignore[attr-defined]
+        }
+    if phase == "update-wiki":
+        return {
+            "run_id": report.run_id,  # type: ignore[attr-defined]
+            "wiki_dir": report.wiki_dir,  # type: ignore[attr-defined]
+            "features_rendered": report.features_rendered,  # type: ignore[attr-defined]
+            "folders_rendered": report.folders_rendered,  # type: ignore[attr-defined]
+            "indexes_rendered": report.indexes_rendered,  # type: ignore[attr-defined]
+            "errors": len(report.errors),  # type: ignore[attr-defined]
+        }
+    raise ValueError(f"unknown daily phase: {phase!r}")
+
+
+def _phase_has_errors(phase: str, report: object) -> bool:
+    """phase の戻り値レポート内に部分失敗 (errors) が含まれているか判定する。
+
+    ``index`` は数値整合チェックなので ``delta != 0`` を失敗とみなす。
+    """
+    if phase == "index":
+        # verify_fts_consistency: {"files_with_body": int, "raw_fts_rows": int, "delta": int}
+        # 想定外の戻り値型 (Mapping でない) は安全側で失敗扱い。
+        if not isinstance(report, dict):
+            return True
+        try:
+            return int(report.get("delta", 0)) != 0
+        except (TypeError, ValueError):
+            return True
+    errors = getattr(report, "errors", None)
+    if errors is None:
+        return False
+    try:
+        return len(errors) > 0
+    except TypeError:
+        return False
+
+
 @app.command("daily")
-def daily(config: Path = typer.Option(..., "--config", "-c", help="config.yaml への絶対パス")) -> None:
-    """日次バッチ全体を実行する (scan → convert → index → extract → similarity → update-wiki)。"""
-    raise NotImplementedError("CLI: daily は Phase 1〜5 完了後に実装する")
+def daily(
+    config: Path = typer.Option(..., "--config", "-c", help="config.yaml への絶対パス"),
+    db_path: Path | None = typer.Option(
+        None, "--db", help="state/index.db のパス上書き (任意)"
+    ),
+    wiki_dir: Path | None = typer.Option(
+        None, "--wiki-dir", help="state/wiki のパス上書き (update-wiki 専用)"
+    ),
+    fail_fast: bool = typer.Option(
+        True,
+        "--fail-fast/--continue-on-error",
+        help=(
+            "True (既定): 最初の phase エラーで中断し exit 1。"
+            "False: 全 phase を最後まで実行し、エラーがあれば最後に exit 1。"
+        ),
+    ),
+) -> None:
+    """日次バッチ全体を実行する (scan → convert → index → extract → similarity → update-wiki)。
+
+    各 phase の Application 層サービスを直接 instantiate して順次実行し、
+    集約結果を 1 個の JSON で ``stdout`` に出力する。CLI から CLI を呼ばない
+    (Hexagonal Architecture / SOLID: SRP, DIP)。
+
+    出力 JSON スキーマ (PoC stable schema):
+        {
+          "run_id": "daily-<uuid12>",
+          "started_at": "YYYY-MM-DDTHH:MM:SS+TZ",
+          "finished_at": "YYYY-MM-DDTHH:MM:SS+TZ",
+          "elapsed_sec": float,
+          "fail_fast": bool,
+          "ok": bool,                  # 全 phase 成功なら true
+          "phases": [
+            {
+              "name": "scan",
+              "ok": bool,
+              "elapsed_sec": float,
+              "result": {...},          # 各 phase の既存 echo JSON と同じ schema
+              "error": null | {"type": "...", "message": "..."}
+            }, ...
+          ]
+        }
+
+    Exit code:
+        - 0: 全 phase 成功 (errors なし & 例外なし)
+        - 1: 1 件以上の phase が失敗 (fail_fast 設定によらず)
+
+    Logging:
+        ``_ensure_basic_logging()`` で root logger を JSON 構造化形式に設定する
+        (root にハンドラが無い場合のみ)。各 phase 開始・終了・エラーを INFO/ERROR
+        で出力する (機微情報なし: config path / run_id / phase / 経過時間のみ)。
+
+    Note:
+        トップレベル JSON は各 phase の errors を **件数のみ** で集約する
+        (詳細は個別 ``feature-locator <phase>`` サブコマンドの出力を参照)。
+        これは daily 出力サイズを安定させる設計判断であり、運用ログから
+        個別 phase の単独再実行 (例: ``feature-locator scan -c ...``) で
+        詳細を取得する想定。
+    """
+    import json
+    import logging
+    import time
+    from datetime import UTC, datetime
+
+    _ensure_basic_logging()
+    logger = logging.getLogger(__name__)
+
+    cfg_path = Path(config).resolve()
+    # Round 2: 早期パスバリデーション (各 phase の Service が個別エラーで散る前に止める)
+    if not cfg_path.is_file():
+        logger.error("daily: config file not found", extra={"config": str(cfg_path)})
+        typer.echo(
+            f"daily: config file not found: {cfg_path}",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    run_id = _daily_run_id()
+    started_at = datetime.now(UTC)
+    started_perf = time.perf_counter()
+    logger.info(
+        "daily starting",
+        extra={
+            "run_id": run_id,
+            "config": str(cfg_path),
+            "fail_fast": fail_fast,
+            "phases": list(DAILY_PHASES),
+        },
+    )
+
+    phase_records: list[dict[str, object]] = []
+    overall_ok = True
+
+    for phase in DAILY_PHASES:
+        phase_started_perf = time.perf_counter()
+        logger.info(
+            "daily phase starting", extra={"run_id": run_id, "phase": phase}
+        )
+        record: dict[str, object] = {
+            "name": phase,
+            "ok": False,
+            "elapsed_sec": 0.0,
+            "result": None,
+            "error": None,
+        }
+        try:
+            report = _daily_phase_runner(
+                phase, cfg_path, db_path=db_path, wiki_dir=wiki_dir
+            )
+        # phase 横断オーケストレータのため、未知の Service 例外も含めて広く捕捉する。
+        # Daily 全体が「失敗 phase は記録、後続/中断は fail_fast で制御」という契約
+        # を持つため、ここでの broad catch は意図的 (BLE001 は ruff の select に
+        # 含まれていないため noqa 不要)。
+        except Exception as exc:
+            # トレースバックは log のみ (機密漏洩防止: 出力 JSON は型/msg だけ)。
+            logger.exception(
+                "daily phase failed", extra={"run_id": run_id, "phase": phase}
+            )
+            record["error"] = {
+                "type": type(exc).__name__,
+                "message": str(exc),
+            }
+            record["elapsed_sec"] = round(
+                time.perf_counter() - phase_started_perf, 4
+            )
+            phase_records.append(record)
+            overall_ok = False
+            if fail_fast:
+                break
+            continue
+
+        # 例外なし → result 整形 & 部分失敗 (errors) 判定
+        result_dict = _phase_result_to_dict(phase, report)
+        record["result"] = result_dict
+        had_errors = _phase_has_errors(phase, report)
+        record["ok"] = not had_errors
+        record["elapsed_sec"] = round(
+            time.perf_counter() - phase_started_perf, 4
+        )
+        phase_records.append(record)
+
+        if had_errors:
+            overall_ok = False
+            logger.error(
+                "daily phase reported errors",
+                extra={
+                    "run_id": run_id,
+                    "phase": phase,
+                    "errors": (
+                        result_dict.get("errors")
+                        if isinstance(result_dict, dict)
+                        else None
+                    ),
+                },
+            )
+            if fail_fast:
+                break
+        else:
+            logger.info(
+                "daily phase ok",
+                extra={
+                    "run_id": run_id,
+                    "phase": phase,
+                    "elapsed_sec": record["elapsed_sec"],
+                },
+            )
+
+    finished_at = datetime.now(UTC)
+    elapsed_sec = round(time.perf_counter() - started_perf, 4)
+
+    summary: dict[str, object] = {
+        "run_id": run_id,
+        "started_at": started_at.isoformat(timespec="seconds"),
+        "finished_at": finished_at.isoformat(timespec="seconds"),
+        "elapsed_sec": elapsed_sec,
+        "fail_fast": fail_fast,
+        "ok": overall_ok,
+        "phases": phase_records,
+    }
+    typer.echo(json.dumps(summary, ensure_ascii=False))
+    logger.info(
+        "daily finished",
+        extra={
+            "run_id": run_id,
+            "ok": overall_ok,
+            "elapsed_sec": elapsed_sec,
+            "phase_count": len(phase_records),
+        },
+    )
+    if not overall_ok:
+        raise typer.Exit(code=1)
 
 
 @app.command("scan")

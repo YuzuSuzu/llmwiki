@@ -98,6 +98,9 @@ ignore = [
 # FastAPI handlers では Depends(...) を引数 default に置くのが標準パターン
 # RUF002/RUF003: 日本語 docstring/コメント内の数学記号 (×) は意図通り
 "src/feature_locator/api/**" = ["B008", "RUF002", "RUF003"]
+# CLI (typer): Option(...) を引数 default に置くのが Typer の標準パターン (B008)
+# RUF002/RUF003: 日本語コメント中の全角括弧 / 記号 (×, （） 等) は意図通り
+"src/feature_locator/cli.py" = ["B008", "RUF002", "RUF003"]
 # HTTP エラー Exception は Unauthorized 等の HTTP 名前慣例を優先
 "src/feature_locator/api/schemas/errors.py" = ["N818"]
 # X-FL-Token は token ヘッダ「名」、機密値ではない

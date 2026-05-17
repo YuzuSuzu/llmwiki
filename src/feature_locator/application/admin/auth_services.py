@@ -31,10 +31,8 @@ from feature_locator.domain.services.auth_service import (
     Sha256SessionTokenGenerator,
 )
 from feature_locator.domain.services.totp_service import TotpService
-from feature_locator.infrastructure.credential.dpapi_provider import (
-    CredentialProvider,
-    DpapiCredentialProvider,
-    FakeCredentialProvider,
+from feature_locator.infrastructure.credential.totp_storage import (
+    default_totp_secret_storage as _shared_default_totp_secret_storage,
 )
 from feature_locator.infrastructure.time.utc_clock import UtcClock as _UtcClock
 
@@ -42,16 +40,13 @@ logger = logging.getLogger(__name__)
 
 
 def _default_totp_secret_storage() -> TotpSecretStorage:
-    """環境に応じた既定 ``TotpSecretStorage`` (NFR-S-23, AUD-C-1)。"""
-    provider: CredentialProvider
-    try:
-        provider = DpapiCredentialProvider()
-    except RuntimeError:
-        logger.info(
-            "Auth TOTP storage: pywin32 unavailable, using FakeCredentialProvider"
-        )
-        provider = FakeCredentialProvider()
-    return TotpSecretStorage(provider, scope="machine")
+    """環境に応じた既定 ``TotpSecretStorage`` (NFR-S-23, AUD-C-1)。
+
+    T24-O P2 #3: ロジックを ``infrastructure.credential.totp_storage``
+    に集約し、本関数は後方互換シムとして残す。直接呼出側 (api/app の
+    bootstrap や旧テスト) との API 互換のため private 名は維持する。
+    """
+    return _shared_default_totp_secret_storage(scope="machine")
 
 
 # T24-J: ``_UtcClock`` は ``infrastructure.time.UtcClock`` に集約された。

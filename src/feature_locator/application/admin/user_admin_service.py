@@ -35,10 +35,10 @@ from feature_locator.domain.services.auth_service import (
 )
 from feature_locator.domain.services.totp_service import TotpService
 from feature_locator.infrastructure.credential.dpapi_provider import (
-    CredentialProvider,
-    DpapiCredentialProvider,
     DpapiScope,
-    FakeCredentialProvider,
+)
+from feature_locator.infrastructure.credential.totp_storage import (
+    default_totp_secret_storage as _shared_default_totp_secret_storage,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,24 +49,18 @@ def _default_totp_secret_storage(
 ) -> TotpSecretStorage:
     """環境に応じた既定の ``TotpSecretStorage`` を選択する (NFR-S-23, AUD-C-1)。
 
-    Windows + pywin32 が利用可能なら DPAPI を使い、それ以外
-    (Linux CI / Windows でも pywin32 不在の dev) は ``FakeCredentialProvider``
-    を用いる。Fake は本番には流用しないことが ``dpapi_provider`` 側で
-    docstring 警告済。
+    T24-O P2 #3: 実装を ``infrastructure.credential.totp_storage`` に
+    集約し、本関数は後方互換シムとして残す
+    (``test_totp_dpapi_wrap.py`` 等の既存 import を破壊しない)。
+    新規コードからは直接 ``default_totp_secret_storage`` を使うこと。
+
+    Args:
+        scope: DPAPI スコープ (``machine`` / ``user``)。既定 ``machine``。
 
     Returns:
         Lazily 構築された ``TotpSecretStorage``。
     """
-    provider: CredentialProvider
-    try:
-        provider = DpapiCredentialProvider()
-    except RuntimeError:
-        # pywin32 不在環境 (Linux CI / dev) は Fake にフォールバック
-        logger.info(
-            "TOTP secret storage: pywin32 unavailable, using FakeCredentialProvider"
-        )
-        provider = FakeCredentialProvider()
-    return TotpSecretStorage(provider, scope=scope)
+    return _shared_default_totp_secret_storage(scope=scope)
 
 
 @dataclass(frozen=True)

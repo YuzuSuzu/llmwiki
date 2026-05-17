@@ -747,22 +747,123 @@ class _ObOResolution:
     target_sid: str
 
 
+def _is_production_env() -> bool:
+    """``FL_ENV`` から本番判定する (``production`` / ``prod`` を本番扱い)。
+
+    ``api/constants._is_production`` と同一ロジック。CLI が api 層を
+    import するとレイヤ的に望ましくないため、ヘルパは独立に持つ。
+    """
+    import os
+
+    raw = os.environ.get("FL_ENV", "")
+    return raw.strip().lower() in {"production", "prod"}
+
+
+def _verify_caller_process_sid(
+    *, claimed_admin_sid: str, production: bool
+) -> None:
+    """呼出プロセスの実 SID と ``--admin-sid`` 自己申告値を突合する (T24-O P2 #2)。
+
+    OBO の admin 認可は元来 ``--admin-sid`` の自己申告値しか持たず、
+    悪意ある CLI 呼出者が任意 admin SID を詐称できる弱点があった
+    (T24-H レポート P2 #2)。本関数は pywin32 で OS トークンから取得した
+    実 SID を ``claimed_admin_sid`` と突合し、
+
+        - production (``FL_ENV=production`` or ``prod``) では:
+            - pywin32 未インストール → exit (RuntimeError 相当)
+              本番では実 SID 検証が不可能な状態を許容しない (fail-secure)。
+            - 実 SID 取得失敗 (権限不足等) → exit (fail-secure)
+            - 実 SID と claimed が不一致 → exit (forbidden)
+        - dev / test / 未設定では:
+            - pywin32 未インストール or 取得失敗 → WARN ログ + 通過
+              (PoC workaround、自己申告 fallback)
+            - 実 SID と claimed が不一致 → exit (検証可能な dev でも
+              詐称は遮断する。fail-secure)
+
+    Args:
+        claimed_admin_sid: ``--admin-sid`` (または ``FL_ADMIN_SID``) 値。
+        production: 本番判定。``True`` なら fail-secure を強制する。
+
+    Raises:
+        _SearchFeatureAuthError: SID 不一致、または production で
+            pywin32 未インストール / 取得失敗時。
+    """
+    import logging
+
+    from feature_locator.infrastructure.credential.process_token import (
+        get_current_process_sid,
+        pywin32_available,
+    )
+
+    logger = logging.getLogger(__name__)
+
+    if not pywin32_available():
+        if production:
+            # 本番では実 SID 検証なし起動を拒否 (fail-secure)。
+            raise _SearchFeatureAuthError(
+                "FL_ENV=production requires pywin32 (win32security/win32api) "
+                "for OBO admin SID verification; install with "
+                "`pip install -e .[windows]`"
+            )
+        logger.warning(
+            "OBO admin SID verification skipped: pywin32 unavailable "
+            "(dev fallback; self-asserted --admin-sid is trusted)",
+            extra={"obo_sid_verification": "skipped_pywin32_missing"},
+        )
+        return
+
+    actual_sid = get_current_process_sid()
+    if actual_sid is None:
+        if production:
+            raise _SearchFeatureAuthError(
+                "OBO admin SID verification failed: could not obtain "
+                "caller process SID (required under FL_ENV=production)"
+            )
+        logger.warning(
+            "OBO admin SID verification skipped: failed to obtain "
+            "caller process SID (dev fallback)",
+            extra={"obo_sid_verification": "skipped_token_query_failed"},
+        )
+        return
+
+    if actual_sid != claimed_admin_sid:
+        # 詐称検知 → fail-secure (dev / production 共通)。
+        # SID 末尾 RID は ``_mask_sid`` でマスクしてからログ。
+        logger.warning(
+            "OBO admin SID mismatch (potential spoofing)",
+            extra={
+                "claimed_sid_mask": _mask_sid(claimed_admin_sid),
+                "actual_sid_mask": _mask_sid(actual_sid),
+                "obo_sid_verification": "mismatch",
+            },
+        )
+        raise _SearchFeatureAuthError(
+            "OBO admin SID does not match caller process token "
+            "(self-asserted --admin-sid rejected)"
+        )
+
+    logger.info(
+        "OBO admin SID verified against caller process token",
+        extra={"obo_sid_verification": "verified"},
+    )
+
+
 def _resolve_obo_requesting_sid(
     *,
     target_username: str,
     admin_sid: str | None,
     db_path: Path | None,
 ) -> _ObOResolution:
-    """OBO 認可検証 + 対象ユーザ SID 解決 (Round 1 抽出ヘルパ、Round 2 拡張)。
+    """OBO 認可検証 + 対象ユーザ SID 解決 (Round 1 抽出 / Round 2 拡張 / T24-O 強化)。
 
-    SECURITY (PoC workaround):
-        本実装は ``admin_sid`` の自己申告値を DB 上 ``users.is_admin=True`` と
-        突合するのみで、呼び出しプロセスが本当にその SID のトークンを保有
-        しているかは検証しない。本番運用では ``OpenProcessToken`` →
-        ``GetTokenInformation`` で Windows トークンから実 SID を取得し
-        ``admin_sid`` と一致するか検証すべき (NFR-S-04 / FR-18)。
-        本 CLI は信頼境界 (admin オペレータの対話セッション) 内で動かす
-        前提とする。
+    SECURITY (T24-O P2 #2 強化済):
+        1. ``--admin-sid`` (or ``FL_ADMIN_SID``) 値を必須化
+        2. 呼出プロセスの実 SID を pywin32 (``OpenProcessToken`` +
+           ``GetTokenInformation``) で取得し、``--admin-sid`` と突合
+           (詐称検知)。``FL_ENV=production`` では pywin32 必須化、
+           それ以外では pywin32 不在/失敗時に WARN + fallback。
+        3. DB 上 ``users.is_admin=True`` と SID 突合 (admin 権限確認)
+        4. 対象 username → SID 解決 (visibility filter 用)
 
     Args:
         target_username: ``--user`` で指定された OBO 実行対象ユーザ名。
@@ -775,8 +876,9 @@ def _resolve_obo_requesting_sid(
         audit_log への記録に user_id を渡すため値オブジェクトで返す。
 
     Raises:
-        _SearchFeatureAuthError: admin_sid 未指定、admin 検証失敗、
-            target user 未存在、target user SID 未マップ のいずれか。
+        _SearchFeatureAuthError: admin_sid 未指定 / 実 SID 検証失敗 /
+            admin 検証失敗 / target user 未存在 / target user SID 未マップ
+            のいずれか。
     """
     import os
 
@@ -789,6 +891,13 @@ def _resolve_obo_requesting_sid(
         raise _SearchFeatureAuthError(
             "--user requires --admin-sid (or FL_ADMIN_SID env)"
         )
+
+    # T24-O P2 #2: 自己申告 SID と OS トークンから取得した実 SID を突合。
+    # production では fail-secure、dev では pywin32 不在/失敗時に WARN fallback。
+    _verify_caller_process_sid(
+        claimed_admin_sid=admin_sid_value,
+        production=_is_production_env(),
+    )
 
     # Round 2 R2-D-1: cli → db.raw 直接呼びを廃止し、application 層 (T24-B で
     # 追加した ``find_admin_by_sid`` / ``get_user_by_username``) 経由で
@@ -1536,7 +1645,7 @@ def calibrate_quality(
                 "exit_code": code,
             },
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # audit 記録失敗は本処理の成功を覆さない (best-effort)
         audit_logger.warning(
             "calibrate-quality audit recording skipped: %s", exc
@@ -1944,7 +2053,7 @@ def acl_verify(
     services = acl_services_from_db_path(str(db_path) if db_path else None)
     try:
         visible = asyncio.run(services.query_service.get_visible_file_ids(sid))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.error("acl-verify failed", extra={"sid": _mask_sid(sid)})
         typer.echo(f"acl-verify error: {exc}", err=True)
         raise typer.Exit(code=1) from exc

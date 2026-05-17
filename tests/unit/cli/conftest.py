@@ -141,6 +141,33 @@ def _insert_user(
         )
 
 
+@pytest.fixture(autouse=True)
+def _skip_obo_process_sid_check(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """既存 OBO テスト互換のため、デフォルトで process SID 突合を bypass。
+
+    T24-O P2 #2 で ``_verify_caller_process_sid`` が追加された。dev 環境
+    (Linux CI / pywin32 不在) では WARN + fallback で従来通り通過するが、
+    Windows + pywin32 インストール環境では「自己申告 SID と実 SID 不一致」
+    で OBO テストが落ちる。
+
+    本 autouse fixture は ``pywin32_available()`` を ``False`` に固定し、
+    dev fallback 経路を強制することで CI / Windows dev 双方で挙動を
+    安定させる。process_token 自体を検証したいテストは
+    ``noautouse_obo_sid`` マーカで明示的に opt-out する。
+    """
+    if request.node.get_closest_marker("noautouse_obo_sid") is not None:
+        return
+    # cli.py 内の ``_verify_caller_process_sid`` は process_token モジュール
+    # から動的 import するため、両方の import path に対して patch する。
+    from feature_locator.infrastructure.credential import process_token
+
+    monkeypatch.setattr(process_token, "_PYWIN32_AVAILABLE", False)
+    monkeypatch.setattr(process_token, "_win32security", None)
+    monkeypatch.setattr(process_token, "_win32api", None)
+
+
 @pytest.fixture()
 def runner() -> CliRunner:
     """Typer CliRunner (新しい Click では stderr は自動分離される)。"""

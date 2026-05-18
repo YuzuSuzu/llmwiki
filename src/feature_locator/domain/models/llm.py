@@ -24,13 +24,18 @@ class LlmMode(StrEnum):
 
     Attributes:
         EXTERNAL: 既定。Feature Locator サーバから LLM へ egress なし
-            (Codex CLI 側で生成、AC-05a)。
+            (ユーザが Codex CLI を別途使う、AC-05a)。
         EMBEDDED: Azure OpenAI 直接呼出 (AC-05b、WFP allowlist 必須)。
+        CODEX_CLI: T24-AD で追加。サーバが ``codex exec`` を subprocess
+            で起動して質問を中継する。**重要**: codex CLI は OpenAI に
+            外部送信するため、社内文書 / 機密データを context に含めるのは
+            禁止。PoC / 開発機での動作確認用途のみ。
         NONE: LLM 機能無効 (テスト / メンテナンス)。
     """
 
     EXTERNAL = "external"
     EMBEDDED = "embedded"
+    CODEX_CLI = "codex_cli"
     NONE = "none"
 
 

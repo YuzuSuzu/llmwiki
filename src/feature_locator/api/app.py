@@ -94,15 +94,34 @@ def _build_llm_adapter(llm_cfg: LlmConfig | None) -> LlmAdapter:
     - ``external``: ``NullLlmAdapter`` (サーバ側 LLM 呼出禁止、AC-05a)。
     - ``none``: ``DisabledLlmAdapter`` (R1-M-1、``LlmMode.NONE`` 分岐を有効化)。
     - ``embedded``: ``AzureOpenAIAdapter`` (環境変数 API キー必須)。
+    - ``codex_cli``: ``CodexCliAdapter`` (T24-AD、``codex exec`` を subprocess
+      で起動。OpenAI へ外部送信するため PoC / 非機密データ用途のみ)。
 
     Notes:
-        embedded で endpoint/API キー未設定なら ``RuntimeError`` を上げ、
-        external にフォールバックする (起動を止めない fail-safe)。
+        embedded で endpoint/API キー未設定 or codex_cli で codex バイナリが
+        PATH に無い場合は ``RuntimeError`` を握り潰し ``NullLlmAdapter`` に
+        フォールバックする (起動を止めない fail-safe)。
     """
     if llm_cfg is None:
         return NullLlmAdapter()
     if llm_cfg.mode == "none":
         return DisabledLlmAdapter()
+    if llm_cfg.mode == "codex_cli":
+        try:
+            # T24-AD: codex CLI 経由。
+            # 遅延 import: 通常運用 (embedded/external) では codex_cli を
+            # import せず、subprocess / shutil を読み込まない。
+            from feature_locator.infrastructure.llm.codex_cli_adapter import (
+                CodexCliAdapter,
+            )
+
+            return CodexCliAdapter()
+        except RuntimeError as exc:
+            logger.warning(
+                "codex_cli init failed; falling back to external (Null)",
+                extra={"error": str(exc)[:200]},
+            )
+            return NullLlmAdapter()
     if llm_cfg.mode != "embedded":
         return NullLlmAdapter()
     try:

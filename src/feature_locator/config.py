@@ -257,7 +257,9 @@ def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
     )
 
 
-_VALID_LLM_MODES: frozenset[str] = frozenset({"external", "embedded", "none"})
+_VALID_LLM_MODES: frozenset[str] = frozenset(
+    {"external", "embedded", "codex_cli", "none"}
+)
 
 
 def _coerce_llm(raw: dict[str, Any] | None) -> LlmConfig:

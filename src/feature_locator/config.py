@@ -128,6 +128,19 @@ class LlmConfig:
 
 
 @dataclass(frozen=True)
+class AuthConfig:
+    """``auth`` セクション (T24-AA)。
+
+    Attributes:
+        totp_required: admin ユーザに対する TOTP 検証を要求するか。
+            既定 ``False`` = 開発・PoC では admin も password のみで通る。
+            production では ``true`` を強く推奨する (NFR-S-04 / 2FA 要件)。
+    """
+
+    totp_required: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     """設定ファイルのトップレベル構造。"""
 
@@ -136,6 +149,7 @@ class Config:
     logging: LoggingConfig
     conversion: ConversionConfig = field(default_factory=ConversionConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
 
 
 def _coerce_target_roots(raw: list[dict[str, Any]] | None) -> tuple[TargetRoot, ...]:
@@ -337,4 +351,23 @@ def load_config(path: Path) -> Config:
         logging=_coerce_logging(raw.get("logging")),
         conversion=_coerce_conversion(raw.get("conversion")),
         llm=_coerce_llm(raw.get("llm")),
+        auth=_coerce_auth(raw.get("auth")),
     )
+
+
+def _coerce_auth(raw: dict[str, Any] | None) -> AuthConfig:
+    """``auth`` セクションを変換する (T24-AA、省略可)。
+
+    Raises:
+        ValueError: ``totp_required`` が bool 以外。
+    """
+    if raw is None:
+        return AuthConfig()
+    if not isinstance(raw, dict):
+        raise ValueError("config.auth must be a mapping")
+    totp_required = raw.get("totp_required", False)
+    if not isinstance(totp_required, bool):
+        raise ValueError(
+            f"config.auth.totp_required must be bool, got {type(totp_required).__name__}"
+        )
+    return AuthConfig(totp_required=totp_required)

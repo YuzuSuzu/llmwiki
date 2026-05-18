@@ -153,7 +153,12 @@ def _build_ask_services(
     )
 
 
-def _build_container(db_path: str, llm_cfg: LlmConfig | None = None) -> AppContainer:
+def _build_container(
+    db_path: str,
+    llm_cfg: LlmConfig | None = None,
+    *,
+    totp_required: bool = True,
+) -> AppContainer:
     """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。
 
     T24-M:
@@ -171,7 +176,7 @@ def _build_container(db_path: str, llm_cfg: LlmConfig | None = None) -> AppConta
     app_engine = create_app_engine(db_path)
     audit_engine = create_audit_engine(db_path)
 
-    auth_services = build_auth_services(app_engine)
+    auth_services = build_auth_services(app_engine, totp_required=totp_required)
     acl_services = build_acl_services(app_engine)
     audit_services = build_audit_services(audit_engine)
     user_admin = UserAdminService.from_db_path(db_path, engine=app_engine)
@@ -255,7 +260,14 @@ def create_app(
     resolved_db = db_path or get_default_db_path()
     if container is None:
         llm_cfg = config.llm if config is not None else None
-        container = _build_container(resolved_db, llm_cfg=llm_cfg)
+        # T24-AA: config に auth.totp_required が無ければ既定 True (2FA 必須)。
+        # config 経由で False が来た場合のみ緩和モードに入る。
+        totp_required = (
+            config.auth.totp_required if config is not None else True
+        )
+        container = _build_container(
+            resolved_db, llm_cfg=llm_cfg, totp_required=totp_required
+        )
 
     app = FastAPI(title=title, version=version)
     app.state.container = container

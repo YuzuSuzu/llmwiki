@@ -87,6 +87,7 @@ def build_auth_services(
     totp_service: TotpService | None = None,
     clock: Clock | None = None,
     totp_secret_storage: TotpSecretStorage | None = None,
+    totp_required: bool = True,
 ) -> AuthServices:
     """既存 ``Engine`` から ``AuthServices`` を構築する。
 
@@ -101,6 +102,9 @@ def build_auth_services(
             Fake を自動選択する (AUD-C-1)。明示的に ``None`` を渡しても
             自動選択が走るが、テストで unwrap 無効化したい場合は
             ``SqlAlchemyUsersGateway`` を直接構築すること。
+        totp_required: admin に対する TOTP 検証要求 (T24-AA)。
+            既定 ``True`` (admin = 2FA 必須)。``False`` で admin も
+            password のみで通過する緩和モード。
 
     Returns:
         構築済 ``AuthServices``。
@@ -120,6 +124,7 @@ def build_auth_services(
         token_generator=tokens,
         totp_service=totp,
         clock=real_clock,
+        totp_required=totp_required,
     )
     return AuthServices(
         engine=engine,

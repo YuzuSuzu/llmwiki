@@ -86,15 +86,26 @@ def _base_context(
 ) -> dict[str, Any]:
     """全ページ共通の render context を生成する (R2-C-3)。
 
-    ``csrf_token`` / ``current_user`` を必ず注入し、各ハンドラの記載漏れを
-    防ぐ。``extra`` は呼出側の追加キー (response, hits, error_message 等)。
+    ``csrf_token`` / ``current_user`` / ``totp_required`` を必ず注入し、
+    各ハンドラの記載漏れを防ぐ。``extra`` は呼出側の追加キー。
     """
     session = _current_session(request)
+    # T24-AA: login.html.j2 が TOTP 欄表示を切替えるため totp_required を注入。
+    # container 未設定 (テスト等) のときは安全側 (True) にフォールバック。
+    container = getattr(request.app.state, "container", None)
+    totp_required = True
+    if container is not None:
+        auth = getattr(container, "auth_services", None)
+        if auth is not None and hasattr(auth, "authentication"):
+            totp_required = bool(
+                getattr(auth.authentication, "totp_required", True)
+            )
     ctx: dict[str, Any] = {
         "request": request,
         "page_title": page_title,
         "current_user": _user_view(session),
         "csrf_token": _current_csrf_token(request),
+        "totp_required": totp_required,
     }
     if extra:
         ctx.update(extra)

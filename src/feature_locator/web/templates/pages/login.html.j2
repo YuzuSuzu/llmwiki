@@ -44,12 +44,21 @@
              class="w-full h-[40px] px-[12px] bg-surface-card border border-border-subtle rounded text-body-default text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-shadow">
     </div>
 
+    {#-
+      T24-AA: config.auth.totp_required (= テンプレ変数 ``totp_required``) が
+      False のとき、TOTP 入力欄を非表示にする。サーバ側 (auth_service) でも
+      検証スキップされるため、入力欄を出しても無視されるが、UI 上の混乱を
+      避けるため hidden。totp_required=True (本来の 2FA 必須運用) では従来通り
+      入力欄を表示する。
+    -#}
+    {% if totp_required %}
     <div class="flex flex-col gap-[8px]">
       <label for="totp" class="text-body-sm font-semibold text-text-primary">TOTP コード (6 桁、管理者のみ)</label>
       <input id="totp" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
              autocomplete="one-time-code"
              class="w-full h-[40px] px-[12px] bg-surface-card border border-border-subtle rounded font-monospace-path text-monospace-path text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-shadow tracking-widest">
     </div>
+    {% endif %}
 
     <button type="submit"
             class="w-full h-[40px] mt-[8px] bg-primary hover:bg-primary-container text-on-primary text-body-default font-semibold rounded focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-colors flex items-center justify-center">

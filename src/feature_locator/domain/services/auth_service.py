@@ -249,8 +249,18 @@ class AuthenticationService:
         lockout_duration_minutes: int = LOCKOUT_DURATION_MINUTES,
         session_ttl_minutes: int = SESSION_TTL_MINUTES,
         totp_window: int = TOTP_WINDOW,
+        totp_required: bool = True,
     ) -> None:
-        """初期化。"""
+        """初期化。
+
+        Args:
+            totp_required: admin ユーザに対する TOTP 検証を要求するか。
+                既定 ``True`` (admin = 2FA 必須、本来のセキュリティ要件)。
+                ``False`` を渡すと admin でも password のみで認証可能になる
+                (T24-AA、config ``auth.totp_required: false`` で切替)。
+                注意: 開発・PoC 用の緩和設定であり、production では ``True``
+                を強く推奨する (NFR-S-04)。
+        """
         self._users = users
         self._sessions = sessions
         self._hasher = password_hasher
@@ -261,6 +271,15 @@ class AuthenticationService:
         self._lockout_duration = timedelta(minutes=int(lockout_duration_minutes))
         self._session_ttl = timedelta(minutes=int(session_ttl_minutes))
         self._totp_window = int(totp_window)
+        self._totp_required = bool(totp_required)
+
+    @property
+    def totp_required(self) -> bool:
+        """admin に対する TOTP 検証要求の現在設定値 (read-only)。
+
+        UI 側 (login form) が「TOTP 入力欄を出すかどうか」の判定に使う。
+        """
+        return self._totp_required
 
     # ---------------------------------------------------------------
     # 認証本体
@@ -321,7 +340,7 @@ class AuthenticationService:
             logger.warning("auth: unmapped sid", extra={"user_id": user.user_id})
             return AuthResult(ok=False, reason=AuthFailureReason.UNMAPPED_SID, user=user)
 
-        if user.is_admin:
+        if user.is_admin and self._totp_required:
             secret = self._users.get_totp_secret(user.user_id)
             if not secret:
                 logger.warning(
@@ -339,6 +358,13 @@ class AuthenticationService:
                 return AuthResult(
                     ok=False, reason=AuthFailureReason.TOTP_INVALID, user=user
                 )
+        elif user.is_admin and not self._totp_required:
+            # T24-AA: 開発・PoC 緩和モード。admin でも password のみで通過する。
+            # production 環境では構成ガード (T24-W 系) または運用警告で検知する。
+            logger.warning(
+                "auth: admin TOTP verification skipped (totp_required=False)",
+                extra={"user_id": user.user_id},
+            )
 
         # 認証成功
         self._users.reset_failed_attempts(user.user_id)

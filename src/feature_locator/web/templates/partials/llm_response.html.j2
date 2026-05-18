@@ -19,7 +19,7 @@
             {{ s.canonical_name }}
           </a>
           <span class="text-body-sm text-on-surface-variant">
-            (files: {{ s.file_count }}{% if s.project_labels %} / {{ s.project_labels | join(', ') }}{% endif %})
+            (ファイル数: {{ s.file_count }}{% if s.project_labels %} / {{ s.project_labels | join(', ') }}{% endif %})
           </span>
         </li>
       {% endfor %}
@@ -27,7 +27,7 @@
   {% endif %}
 
   <p class="text-body-sm text-on-surface-variant mt-4">
-    model: <code>{{ response.model or "n/a" }}</code> / latency:
+    モデル: <code>{{ response.model or "なし" }}</code> / 応答時間:
     {{ response.latency_ms or 0 }} ms
   </p>
 {% elif status == "validation_failed" %}
@@ -39,7 +39,7 @@
 {% elif status == "not_available" %}
   <h2 class="font-headline-md text-on-surface mb-2">LLM は利用できません</h2>
   <p class="text-body-default text-on-surface">
-    本サーバでは LLM 機能が無効、または external モードで動作しています。
+    本サーバでは LLM 機能が無効、または外部モードで動作しています。
     Codex CLI をご利用ください。
   </p>
 {% elif status == "error" %}

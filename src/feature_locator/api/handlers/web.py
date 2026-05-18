@@ -351,6 +351,14 @@ async def search_page(
             "active_nav": "search",
         },
     )
+    # T24-AC: HTMX 経由 (facet 変更等) の場合は結果リストの partial のみを返す。
+    # ``hx-target="#search-results"`` + 既定 ``hx-swap="innerHTML"`` により
+    # 中身が差し替えられる。これをしないとフルページ HTML が結果欄に
+    # 重複挿入される (右下に「機能検索」ページ全体がもう一つ表示される) バグ。
+    if request.headers.get("HX-Request") == "true":
+        return templates.TemplateResponse(
+            request, "partials/search_results.html.j2", context
+        )
     return templates.TemplateResponse(request, "pages/search.html.j2", context)
 
 

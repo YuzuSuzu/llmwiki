@@ -240,12 +240,19 @@ def create_app(
 
     Returns:
         起動可能な ``FastAPI`` インスタンス。
+
+    DB パス解決順 (T24-W で簡素化):
+        1. ``db_path`` 引数 (CLI ``--db`` / テスト注入)
+        2. ``get_default_db_path()`` (= 環境変数 ``FEATURE_LOCATOR_DB_PATH``
+           または ``DEFAULT_DB_PATH`` = cwd 起点 ``state/index.db``)
+
+        旧実装は ``config.config_path.parent + "/state/index.db"`` を暗黙推定
+        していたが、config を ``state/`` 配下に置いた場合 ``state/state/index.db``
+        となる二重化バグがあった (T24-W)。CLI 他コマンド (scan/daily/user-add)
+        と整合させるため config からの DB 推定は撤廃。明示が必要なら ``--db``
+        または環境変数を使う。
     """
-    resolved_db = db_path or (
-        config.config_path.parent.as_posix() + "/state/index.db"
-        if config is not None
-        else get_default_db_path()
-    )
+    resolved_db = db_path or get_default_db_path()
     if container is None:
         llm_cfg = config.llm if config is not None else None
         container = _build_container(resolved_db, llm_cfg=llm_cfg)

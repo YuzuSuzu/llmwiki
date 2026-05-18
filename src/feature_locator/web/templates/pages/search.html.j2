@@ -18,7 +18,22 @@
         class="mb-6 flex flex-col sm:flex-row gap-3">
     <label for="search-q" class="visually-hidden">検索キーワード</label>
     <div class="relative flex-1">
-      <span aria-hidden="true" class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+      {#-
+        T24-X: 元実装は `<span class="material-symbols-outlined">search</span>` を
+        ``absolute left-3`` で input に重ねていた。T17 H-7 で Google Fonts CDN を
+        撤去したことで Material Symbols フォントが読み込まれず、ligature 用の
+        テキスト "search" がフォールバックフォントで生のまま描画され、
+        ``pl-10`` 領域に "placeholder が残留" して見える視覚バグになっていた。
+        フォント自前ホストが未実装の現状では、検索アイコンを inline SVG に
+        置き換えることで CSP / オフライン制約と視覚整合性を両立する。
+      -#}
+      <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"
+           class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-outline pointer-events-none"
+           fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="7"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
       <input id="search-q" name="q" type="search" value="{{ query }}"
              autocomplete="off"
              placeholder="例: 権限管理 / kinou / authentication"

@@ -11,7 +11,7 @@
     <header>
       <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">影響範囲調査</h1>
       <p class="text-body-default text-on-surface-variant m-0">
-        Feature ID <span class="font-monospace-path bg-surface-variant px-2 py-1 rounded">{{ feature_id }}</span> の共起 / 関連ファイル / アーカイブ状況を表示します。
+        機能 ID <span class="font-monospace-path bg-surface-variant px-2 py-1 rounded">{{ feature_id }}</span> の共起 / 関連ファイル / アーカイブ状況を表示します。
       </p>
     </header>
 
@@ -50,7 +50,7 @@
     <section aria-labelledby="cooc-heading">
       <details class="bg-surface-card border border-border-subtle rounded overflow-hidden" open>
         <summary class="flex items-center justify-between p-4 bg-surface-container-lowest hover:bg-surface-container-low cursor-pointer focus-ring border-b border-border-subtle">
-          <span id="cooc-heading" class="font-headline-md text-headline-md text-on-surface">1. 共起機能 (Co-occurring features)</span>
+          <span id="cooc-heading" class="font-headline-md text-headline-md text-on-surface">1. 共起機能</span>
           <span aria-hidden="true" class="material-symbols-outlined">unfold_more</span>
         </summary>
         {% if report.cooccurring %}
@@ -88,7 +88,7 @@
         <summary class="flex items-center justify-between p-4 bg-surface-container-highest hover:bg-surface-variant cursor-pointer focus-ring">
           <div class="flex items-center gap-2 text-warning-amber">
             <span aria-hidden="true" class="material-symbols-outlined">warning</span>
-            <span id="archived-heading" class="font-headline-md text-headline-md">archived (Deprecated files)</span>
+            <span id="archived-heading" class="font-headline-md text-headline-md">アーカイブ済 (非推奨ファイル)</span>
           </div>
           <span aria-hidden="true" class="material-symbols-outlined text-outline">expand_more</span>
         </summary>
@@ -117,11 +117,11 @@
       </h2>
       <dl class="flex flex-col gap-4 text-body-sm m-0">
         <div class="flex justify-between items-center">
-          <dt class="text-on-surface-variant font-label-caps text-label-caps">Feature ID</dt>
+          <dt class="text-on-surface-variant font-label-caps text-label-caps">機能 ID</dt>
           <dd class="font-monospace-path bg-surface-variant px-2 py-1 rounded m-0">{{ report.feature_id }}</dd>
         </div>
         <div class="flex justify-between items-center">
-          <dt class="text-on-surface-variant font-label-caps text-label-caps">Canonical name</dt>
+          <dt class="text-on-surface-variant font-label-caps text-label-caps">正規名</dt>
           <dd class="text-on-surface m-0 truncate ml-2">{{ report.feature_name }}</dd>
         </div>
         <div class="flex justify-between items-center border-t border-border-subtle pt-4">

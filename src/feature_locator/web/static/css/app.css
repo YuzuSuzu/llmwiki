@@ -28,6 +28,16 @@
   opacity: 1;
 }
 
+/* T24-AL: spinner (Tailwind の animate-spin が未バンドルのため自前定義) */
+@keyframes fl-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.fl-spinner {
+  animation: fl-spin 0.8s linear infinite;
+  transform-origin: 50% 50%;
+}
+
 /* prefers-reduced-motion: トランジションを抑制 */
 @media (prefers-reduced-motion: reduce) {
   *,

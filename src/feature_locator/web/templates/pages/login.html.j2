@@ -11,12 +11,12 @@
   <header class="flex flex-col items-center text-center mb-[32px]">
     <span aria-hidden="true" class="material-symbols-outlined text-outline text-[24px] mb-[16px]">lock</span>
     <h1 id="login-title" class="font-headline-lg text-headline-lg text-text-primary mb-[8px]">Feature Locator</h1>
-    <p class="text-body-default text-text-muted m-0">Sign in with your internal account</p>
+    <p class="text-body-default text-text-muted m-0">社内アカウントでサインインしてください</p>
   </header>
 
   <div class="bg-surface-container-low border border-border-subtle rounded p-[16px] mb-[24px]">
     <p class="text-body-sm text-on-surface-variant m-0">
-      Authentication uses the local users table. Credentials are managed by your administrator.
+      認証はローカルユーザテーブルを使用します。アカウント情報は管理者が管理しています。
     </p>
   </div>
 
@@ -30,7 +30,7 @@
     <input type="hidden" name="next" value="{{ next_path }}">
 
     <div class="flex flex-col gap-[8px]">
-      <label for="username" class="text-body-sm font-semibold text-text-primary">ユーザ ID (User ID)</label>
+      <label for="username" class="text-body-sm font-semibold text-text-primary">ユーザ ID</label>
       <input id="username" name="username" type="text" required autocomplete="username"
              value="{{ username_prefill|default('') }}"
              {% if error_message %}aria-invalid="true" aria-describedby="form-error"{% endif %}
@@ -38,14 +38,14 @@
     </div>
 
     <div class="flex flex-col gap-[8px]">
-      <label for="password" class="text-body-sm font-semibold text-text-primary">パスワード (Password)</label>
+      <label for="password" class="text-body-sm font-semibold text-text-primary">パスワード</label>
       <input id="password" name="password" type="password" required autocomplete="current-password"
              {% if error_message %}aria-invalid="true" aria-describedby="form-error"{% endif %}
              class="w-full h-[40px] px-[12px] bg-surface-card border border-border-subtle rounded text-body-default text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-shadow">
     </div>
 
     <div class="flex flex-col gap-[8px]">
-      <label for="totp" class="text-body-sm font-semibold text-text-primary">TOTP コード (6-digit, 管理者のみ)</label>
+      <label for="totp" class="text-body-sm font-semibold text-text-primary">TOTP コード (6 桁、管理者のみ)</label>
       <input id="totp" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6"
              autocomplete="one-time-code"
              class="w-full h-[40px] px-[12px] bg-surface-card border border-border-subtle rounded font-monospace-path text-monospace-path text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-shadow tracking-widest">
@@ -53,7 +53,7 @@
 
     <button type="submit"
             class="w-full h-[40px] mt-[8px] bg-primary hover:bg-primary-container text-on-primary text-body-default font-semibold rounded focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 transition-colors flex items-center justify-center">
-      サインイン (Sign in)
+      サインイン
     </button>
 
     <div aria-live="polite" class="min-h-[20px]" id="form-errors"></div>

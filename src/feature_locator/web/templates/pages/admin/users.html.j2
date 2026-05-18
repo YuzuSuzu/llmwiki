@@ -27,7 +27,18 @@
     <div class="flex flex-1 items-center gap-4 w-full sm:w-auto">
       <div class="relative w-full max-w-md">
         <label for="admin-search" class="visually-hidden">ユーザ検索</label>
-        <span aria-hidden="true" class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
+        {#-
+          T24-X: 同じく Material Symbols フォント未配信のため、ligature 用
+          テキスト "search" が input に重なって placeholder 残留に見える視覚
+          バグが発生していた。inline SVG に差し替えて視覚整合性を回復する。
+        -#}
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"
+             class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-outline pointer-events-none"
+             fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
         <input id="admin-search" type="search" placeholder="Search by user ID or name..."
                class="w-full pl-10 pr-4 py-2 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
       </div>

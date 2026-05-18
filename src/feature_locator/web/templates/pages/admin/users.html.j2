@@ -11,7 +11,7 @@
   <header class="mb-8">
     <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">ユーザ管理</h1>
     <p class="text-body-default text-on-surface-variant max-w-3xl">
-      Feature Locator のユーザアカウントを管理します。NTFS ACL が file access の真実源、本画面はアプリレベルの identity と SID 紐付けのみを扱います。
+      Feature Locator のユーザアカウントを管理します。NTFS ACL がファイルアクセスの真実源であり、本画面はアプリレベルのアカウントと SID 紐付けのみを扱います。
     </p>
   </header>
 
@@ -28,9 +28,10 @@
       <div class="relative w-full max-w-md">
         <label for="admin-search" class="visually-hidden">ユーザ検索</label>
         {#-
-          T24-X: 同じく Material Symbols フォント未配信のため、ligature 用
-          テキスト "search" が input に重なって placeholder 残留に見える視覚
-          バグが発生していた。inline SVG に差し替えて視覚整合性を回復する。
+          T24-X: Material Symbols フォント未配信のため ligature 用テキスト
+          "search" が input に重なって placeholder 残留に見える視覚バグが
+          発生していた。inline SVG に差し替えて視覚整合性を回復する。
+          T24-Y: placeholder を日本語化。
         -#}
         <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"
              class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-outline pointer-events-none"
@@ -39,15 +40,15 @@
           <circle cx="11" cy="11" r="7"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input id="admin-search" type="search" placeholder="Search by user ID or name..."
+        <input id="admin-search" type="search" placeholder="ユーザ ID または名前で検索..."
                class="w-full pl-10 pr-4 py-2 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
       </div>
       <label for="admin-status-filter" class="visually-hidden">ステータスで絞り込み</label>
       <select id="admin-status-filter"
               class="py-2 pl-3 pr-10 bg-surface-card border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface">
-        <option value="all">All Status</option>
-        <option value="active">Active</option>
-        <option value="disabled">Disabled</option>
+        <option value="all">すべて</option>
+        <option value="active">有効</option>
+        <option value="disabled">無効</option>
       </select>
     </div>
     <button type="button"
@@ -69,7 +70,7 @@
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">表示名</th>
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">SID</th>
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">ステータス</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">Admin</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">管理者</th>
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">作成日時</th>
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-right">アクション</th>
           </tr>
@@ -130,7 +131,7 @@
       </table>
     </div>
     {% from "macros/pagination.html.j2" import pager %}
-    {{ pager(None, None, "Showing 1 to %d of %d entries"|format(users|length, users|length)) }}
+    {{ pager(None, None, "%d 件中 1 から %d 件を表示"|format(users|length, users|length)) }}
   </section>
 
   {% endif %}

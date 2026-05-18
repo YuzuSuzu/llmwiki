@@ -323,6 +323,71 @@ class SqlAlchemySimilarityGateway:
                     out.setdefault(fid, []).append(meta)
         return out
 
+    def search_files_by_path(
+        self,
+        query: str,
+        *,
+        limit: int = 100,
+        visible_file_ids: set[int] | None = None,
+    ) -> list[FileMetaRow]:
+        """T24-AF: ファイルパス / ファイル名 / フォルダラベルの部分一致検索。
+
+        Feature Locator は features (機能名) を中心に設計されているが、
+        画像/zip 等で本文抽出できないファイルは features 化されない。
+        本メソッドは「scan 済 files テーブル」自体を対象に LIKE 検索し、
+        パス由来でユーザに到達経路を返すために追加された。
+
+        Args:
+            query: 検索語 (空文字は空リストを返す)。
+            limit: SQL LIMIT。既定 100 件 (NFR-P 上限ガード)。
+            visible_file_ids: ACL 可視 file_id (None なら全件可視)。
+
+        Returns:
+            ``FileMetaRow`` のリスト。``classifier_category`` /
+            ``file_group_id`` はパス検索では取得しない (None)。
+        """
+        if not query:
+            return []
+        if visible_file_ids is not None and not visible_file_ids:
+            return []
+        # SQLite LIKE は ASCII 大文字小文字非区別、日本語は完全一致 byte 比較。
+        # ``%query%`` で部分一致。先頭/末尾の `%` は固定値、query 自体は bind。
+        like_pattern = f"%{query}%"
+        sql = text(
+            "SELECT f.file_id, f.source_path, f.file_name, "
+            "       f.folder_id, fo.label, f.modified_at "
+            "  FROM files f "
+            "  JOIN folders fo ON fo.folder_id = f.folder_id "
+            " WHERE f.status = 'active' "
+            "   AND (f.source_path LIKE :q "
+            "        OR f.file_name LIKE :q "
+            "        OR fo.label LIKE :q) "
+            " ORDER BY f.modified_at DESC NULLS LAST, f.file_id "
+            " LIMIT :lim"
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                sql, {"q": like_pattern, "lim": int(limit)}
+            ).fetchall()
+        out: list[FileMetaRow] = []
+        for r in rows:
+            file_id = int(r[0])
+            if visible_file_ids is not None and file_id not in visible_file_ids:
+                continue
+            out.append(
+                FileMetaRow(
+                    file_id=file_id,
+                    source_path=str(r[1]),
+                    file_name=str(r[2]),
+                    folder_id=int(r[3]),
+                    folder_label=str(r[4]) if r[4] is not None else None,
+                    modified_at=str(r[5]) if r[5] is not None else None,
+                    classifier_category=None,
+                    file_group_id=None,
+                )
+            )
+        return out
+
     def get_archived_folder_ids(self) -> set[int]:
         """``folders.is_old_or_archive=1`` の ``folder_id`` 集合。"""
         with self._engine.connect() as conn:

@@ -314,6 +314,7 @@ async def search_page(
         return _redirect_to_login(next_path=f"/search?q={q}" if q else "/search")
 
     hits: list[dict[str, Any]] = []
+    file_hits: list[dict[str, Any]] = []
     total = 0
     error_message: str | None = None
     if q.strip():
@@ -339,6 +340,25 @@ async def search_page(
         except (LookupError, ValueError) as exc:
             logger.warning("search failed: %s", exc)
             error_message = "検索処理でエラーが発生しました"
+        # T24-AF: features にヒットしなくても、ファイル/フォルダ名にマッチした
+        # 結果を返したい。features 検索とは独立に SearchService.search_files
+        # を呼んで file_hits も context に追加する。
+        try:
+            raw_file_hits = search_service.search_files(
+                q, limit=50, visible_file_ids=visible
+            )
+            file_hits = [
+                {
+                    "file_id": int(fh.file_id),
+                    "source_path": fh.source_path,
+                    "file_name": fh.file_name,
+                    "folder_label": fh.folder_label,
+                    "match_in": fh.match_in,
+                }
+                for fh in raw_file_hits
+            ]
+        except (LookupError, ValueError) as exc:
+            logger.warning("search_files failed: %s", exc)
 
     context = _base_context(
         request,
@@ -346,6 +366,7 @@ async def search_page(
         extra={
             "query": q,
             "hits": hits,
+            "file_hits": file_hits,
             "total": total,
             "error_message": error_message,
             "active_nav": "search",

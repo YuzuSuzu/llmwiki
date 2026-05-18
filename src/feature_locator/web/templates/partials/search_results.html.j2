@@ -9,7 +9,7 @@
 <div class="flex items-center justify-between mb-4">
   <h2 class="font-headline-md text-headline-md text-on-surface">
     {% if query %}
-      アクセス可能な範囲内で {{ total }} 件
+      機能ヒット {{ total }} 件{% if file_hits %} / ファイル・フォルダヒット {{ file_hits|length }} 件{% endif %}
     {% else %}
       検索キーワードを入力してください
     {% endif %}
@@ -25,20 +25,54 @@
   </div>
 </div>
 
+{# T24-AF: 機能 (features) ヒット #}
 {% if hits %}
-<ul class="space-y-4 list-none p-0 m-0">
-  {% for hit in hits %}
-  <li>
-    {% include "partials/search_result_card.html.j2" %}
-  </li>
-  {% endfor %}
-</ul>
-{% elif query %}
-<p class="text-body-default text-on-surface-variant">
-  該当する機能が見つかりませんでした。別のキーワードをお試しください。
-</p>
-{% else %}
-<p class="text-body-default text-on-surface-variant">
-  上の検索ボックスから検索を開始してください。
-</p>
+<section aria-labelledby="hits-features-heading" class="mb-6">
+  <h3 id="hits-features-heading" class="font-label-caps text-label-caps text-on-surface-variant uppercase mb-2">機能</h3>
+  <ul class="space-y-4 list-none p-0 m-0">
+    {% for hit in hits %}
+    <li>
+      {% include "partials/search_result_card.html.j2" %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{# T24-AF: ファイル / フォルダパス ヒット (機能抽出されない画像/zip も対象) #}
+{% if file_hits %}
+<section aria-labelledby="hits-files-heading" class="mb-6">
+  <h3 id="hits-files-heading" class="font-label-caps text-label-caps text-on-surface-variant uppercase mb-2">ファイル / フォルダ</h3>
+  <ul class="space-y-2 list-none p-0 m-0">
+    {% for fh in file_hits %}
+    <li class="border border-outline-variant rounded p-3 bg-surface-card">
+      <div class="flex items-start gap-2">
+        <span class="text-body-sm text-on-surface-variant shrink-0 inline-block px-2 py-0.5 rounded bg-surface-container border border-outline-variant">
+          {% if fh.match_in == "folder" %}フォルダ{% elif fh.match_in == "name" %}ファイル名{% else %}パス{% endif %}
+        </span>
+        <div class="flex-1 min-w-0">
+          <div class="text-body-default text-on-surface font-semibold truncate">{{ fh.file_name }}</div>
+          {% if fh.folder_label %}
+          <div class="text-body-sm text-on-surface-variant truncate">フォルダ: {{ fh.folder_label }}</div>
+          {% endif %}
+          <div class="text-body-sm text-outline font-monospace-path break-all">{{ fh.source_path }}</div>
+        </div>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{# 機能もファイルも 0 件 #}
+{% if not hits and not file_hits %}
+  {% if query %}
+  <p class="text-body-default text-on-surface-variant">
+    該当する機能・ファイル・フォルダが見つかりませんでした。別のキーワードをお試しください。
+  </p>
+  {% else %}
+  <p class="text-body-default text-on-surface-variant">
+    上の検索ボックスから検索を開始してください。
+  </p>
+  {% endif %}
 {% endif %}

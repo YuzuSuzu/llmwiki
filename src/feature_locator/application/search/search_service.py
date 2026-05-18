@@ -67,6 +67,26 @@ class FeatureHit:
     snippet: str | None = None
 
 
+@dataclass(frozen=True)
+class FileHit:
+    """T24-AF: ファイル / フォルダパス検索の 1 件 (application 層 DTO)。
+
+    Attributes:
+        file_id: ``files.file_id``。
+        source_path: 絶対パス or UNC パス。
+        file_name: ファイル名 (パス末尾)。
+        folder_label: ``folders.label`` (= プロジェクト名相当)。
+        match_in: ``"path"`` / ``"name"`` / ``"folder"`` のいずれか。
+            どこでヒットしたかの簡易ラベル (UI 表示用)。
+    """
+
+    file_id: int
+    source_path: str
+    file_name: str
+    folder_label: str | None
+    match_in: str
+
+
 def _score(name: str, query: str) -> float:
     """case-insensitive な簡易スコア (matchlen / len(name))。
 
@@ -301,6 +321,66 @@ class SearchService:
         return sum(1 for c in target if files_by_feature.get(c.feature_id))
 
 
+    def search_files(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        visible_file_ids: set[int] | None,
+    ) -> list[FileHit]:
+        """T24-AF: ファイル名 / パス / フォルダラベルで部分一致検索する。
+
+        Feature 抽出を経由せず ``files`` テーブルを直接見るため、画像 /
+        zip 等で本文抽出されないファイルもパス検索でヒットする。
+
+        Args:
+            query: 検索語。
+            limit: 上限件数 (既定 50)。
+            visible_file_ids: ACL 可視 file_id (None なら全可視)。
+
+        Returns:
+            ``FileHit`` のリスト。modified_at 降順 (新しい順)。
+        """
+        if not query:
+            return []
+        if limit <= 0:
+            return []
+        if visible_file_ids is not None and not visible_file_ids:
+            return []
+
+        gw = self._gateway()
+        rows = gw.search_files_by_path(
+            query, limit=limit, visible_file_ids=visible_file_ids
+        )
+        q_low = query.lower()
+        hits: list[FileHit] = []
+        for row in rows:
+            # match_in: どこにマッチしたか (3 軸の優先順、UI 表示用)
+            label = (row.folder_label or "").lower()
+            name_low = row.file_name.lower()
+            path_low = row.source_path.lower()
+            if q_low in label:
+                match_in = "folder"
+            elif q_low in name_low:
+                match_in = "name"
+            elif q_low in path_low:
+                match_in = "path"
+            else:
+                # 漢字等で LIKE がヒットしたが Python lower() では合わない場合
+                # (LIKE は byte 比較、lower は Unicode case-fold)。安全側で path 扱い。
+                match_in = "path"
+            hits.append(
+                FileHit(
+                    file_id=row.file_id,
+                    source_path=row.source_path,
+                    file_name=row.file_name,
+                    folder_label=row.folder_label,
+                    match_in=match_in,
+                )
+            )
+        return hits
+
+
 def search_service_from_db_path(
     db_path: str | Path | None = None,
 ) -> SearchService:
@@ -327,6 +407,7 @@ __all__ = [
     "FEATURE_COUNT_WARN_THRESHOLD",
     "PER_FEATURE_FILE_LIMIT",
     "FeatureHit",
+    "FileHit",
     "SearchService",
     "search_service_from_db_path",
     "search_service_from_engine",

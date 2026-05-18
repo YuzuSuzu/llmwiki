@@ -30,12 +30,19 @@
     {{ flash('warning', 'codex_cli モード: 質問と検索結果は OpenAI (ChatGPT) に外部送信されます。機密データには使用しないでください。', 'ask-codex') }}
   {% endif %}
 
+  {#-
+    T24-AM: hx-disabled-elt を button に限定する。``this`` (= form) を
+    指定すると textarea 等まで disabled になり、結果として ``.htmx-request``
+    クラスが想定通りに付与/除去されないブラウザ挙動を踏むことがあった。
+    button だけを無効化すれば「重複送信防止」要件は満たしつつ、
+    ``.htmx-request`` ライフサイクルが安定する。
+  -#}
   <form
     {% if llm_mode in _llm_enabled_modes %}
       hx-post="/ask"
       hx-target="#ask-response"
       hx-swap="innerHTML"
-      hx-disabled-elt="this"
+      hx-disabled-elt="find button[type='submit']"
     {% else %}
       method="post" action="/ask"
     {% endif %}

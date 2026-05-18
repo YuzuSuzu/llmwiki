@@ -17,15 +17,19 @@
   white-space: normal;
 }
 
-/* HTMX 進行中インジケータ */
+/* HTMX 進行中インジケータ (T24-AM 改修) */
+/*
+ * 既定で完全 hidden (display:none、スペースも占有しない)。
+ * htmx-request 中のみ inline-flex で出現。
+ * 旧 opacity:0 方式は領域占有 + transition 中の見え方が環境依存だった。
+ */
 [hx-indicator],
 .htmx-indicator {
-  opacity: 0;
-  transition: opacity 200ms ease-in;
+  display: none;
 }
 .htmx-request .htmx-indicator,
 .htmx-request.htmx-indicator {
-  opacity: 1;
+  display: inline-flex;
 }
 
 /* T24-AL: spinner (Tailwind の animate-spin が未バンドルのため自前定義) */

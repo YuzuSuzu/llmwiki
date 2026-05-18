@@ -12,8 +12,8 @@
   <header class="mb-8">
     <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">監査ログ</h1>
     <p class="text-body-default text-on-surface-variant max-w-3xl">
-      Feature Locator の全リクエストを ``audit_log`` テーブル (hash chain) で記録します。
-      row_hash の末尾 8 桁を表示し、整合性検証は ``POST /admin/audit-log/verify`` から実行できます。
+      Feature Locator の全リクエストを ``audit_log`` テーブル (ハッシュチェーン) で記録します。
+      行ハッシュの末尾 8 桁を表示し、整合性検証は ``POST /admin/audit-log/verify`` から実行できます。
     </p>
   </header>
 
@@ -29,17 +29,17 @@
     <div class="overflow-x-auto">
       <table class="w-full text-left border-collapse">
         <caption class="visually-hidden">
-          直近 {{ audit_entries|length }} 件の監査イベント (action / actor / row_hash)
+          直近 {{ audit_entries|length }} 件の監査イベント (操作 / 実行ユーザ / 行ハッシュ)
         </caption>
         <thead>
           <tr class="bg-surface-container-low border-b border-outline-variant">
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">audit_id</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">監査 ID</th>
             <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">時刻 (UTC)</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">action</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">user_id</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">resource</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">allowed</th>
-            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">row_hash (末尾 8)</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">操作</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">ユーザ ID</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">リソース</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant text-center">許可</th>
+            <th scope="col" class="p-4 font-label-caps text-label-caps text-on-surface-variant">行ハッシュ (末尾 8)</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-outline-variant text-body-default text-on-surface">
@@ -61,9 +61,9 @@
               </td>
               <td class="p-4 text-center">
                 {% if e.allowed %}
-                <span aria-label="allowed" class="material-symbols-outlined text-primary text-[18px]">check_circle</span>
+                <span aria-label="許可" class="material-symbols-outlined text-primary text-[18px]">check_circle</span>
                 {% else %}
-                <span aria-label="denied" class="material-symbols-outlined text-warning-amber text-[18px]">cancel</span>
+                <span aria-label="拒否" class="material-symbols-outlined text-warning-amber text-[18px]">cancel</span>
                 {% endif %}
               </td>
               <td class="p-4 font-monospace-path text-monospace-path text-on-surface-variant">
@@ -83,7 +83,7 @@
       </table>
     </div>
     {% from "macros/pagination.html.j2" import pager %}
-    {{ pager(None, None, "Showing %d entries"|format(audit_entries|length)) }}
+    {{ pager(None, None, "%d 件を表示"|format(audit_entries|length)) }}
   </section>
 
   {% endif %}

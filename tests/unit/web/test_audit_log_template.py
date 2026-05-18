@@ -129,7 +129,7 @@ class TestAuditLogTemplate:
             "step_up_required": False,
         }
         out = tpl.render(**ctx)
-        assert 'aria-label="denied"' in out
+        assert 'aria-label="拒否"' in out
 
     def test_a11y_attributes_present(self, env: Environment) -> None:
         """caption / scope / aria-labelledby が存在する (WCAG 1.3.1)。"""

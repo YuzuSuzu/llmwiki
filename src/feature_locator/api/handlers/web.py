@@ -169,7 +169,7 @@ def login_form(
         return RedirectResponse(url=DEFAULT_AFTER_LOGIN_PATH, status_code=302)
     context = _base_context(
         request,
-        page_title="Sign in",
+        page_title="サインイン",
         extra={
             "next_path": next or DEFAULT_AFTER_LOGIN_PATH,
             "error_message": None,
@@ -218,7 +218,7 @@ def login_submit(
         )
         context = _base_context(
             request,
-            page_title="Sign in",
+            page_title="サインイン",
             extra={
                 "next_path": next,
                 "error_message": "ユーザ ID / パスワード / TOTP のいずれかが正しくありません",
@@ -331,7 +331,7 @@ async def search_page(
 
     context = _base_context(
         request,
-        page_title="Search results",
+        page_title="検索結果",
         extra={
             "query": q,
             "hits": hits,
@@ -385,7 +385,7 @@ def impact_page(
 
     context = _base_context(
         request,
-        page_title="Impact analysis",
+        page_title="影響範囲調査",
         extra={
             "feature_id": feature_id,
             "report": report,
@@ -413,7 +413,7 @@ def folder_page(
         return _redirect_to_login(next_path="/folder")
     context = _base_context(
         request,
-        page_title="Folder",
+        page_title="フォルダ",
         extra={"folder_path": path, "active_nav": "folder"},
     )
     return templates.TemplateResponse(request, "pages/folder.html.j2", context)
@@ -449,7 +449,7 @@ def ask_page(
         return _redirect_to_login(next_path="/ask")
     context = _base_context(
         request,
-        page_title="Ask (LLM)",
+        page_title="質問 (LLM)",
         extra={
             "llm_mode": _resolve_llm_mode(ask_services),
             "response": None,
@@ -534,7 +534,7 @@ def admin_users_page(
     if not session.user.is_admin:
         context = _base_context(
             request,
-            page_title="Forbidden",
+            page_title="アクセス拒否",
             extra={
                 "error_code": 403,
                 "error_message": "管理者ロールが必要です",
@@ -555,7 +555,7 @@ def admin_users_page(
 
     context = _base_context(
         request,
-        page_title="Admin - users",
+        page_title="管理 - ユーザ",
         extra={
             "users": users,
             "step_up_required": not step_up_ok,
@@ -582,10 +582,10 @@ def admin_audit_page(
             "pages/errors/403.html.j2",
             _base_context(
                 request,
-                page_title="Forbidden",
+                page_title="アクセス拒否",
                 extra={
                     "error_code": 403,
-                    "error_message": "監査ロール (admin または audit_viewer) が必要です",
+                    "error_message": "監査ロール (管理者または audit_viewer) が必要です",
                 },
             ),
             status_code=403,
@@ -597,7 +597,7 @@ def admin_audit_page(
             "pages/admin/audit_log.html.j2",
             _base_context(
                 request,
-                page_title="Audit log",
+                page_title="監査ログ",
                 extra={
                     "audit_entries": [],
                     "step_up_required": True,
@@ -618,7 +618,7 @@ def admin_audit_page(
         "pages/admin/audit_log.html.j2",
         _base_context(
             request,
-            page_title="Audit log",
+            page_title="監査ログ",
             extra={
                 "audit_entries": entries,
                 "step_up_required": False,
@@ -672,7 +672,7 @@ def error_403(
         "pages/errors/403.html.j2",
         _base_context(
             request,
-            page_title="Forbidden",
+            page_title="アクセス拒否",
             extra={
                 "error_code": 403,
                 "error_message": "アクセスが拒否されました",
@@ -693,7 +693,7 @@ def error_404(
         "pages/errors/404.html.j2",
         _base_context(
             request,
-            page_title="Not found",
+            page_title="ページが見つかりません",
             extra={
                 "error_code": 404,
                 "error_message": "ページが見つかりません",
@@ -714,7 +714,7 @@ def error_500(
         "pages/errors/500.html.j2",
         _base_context(
             request,
-            page_title="Server error",
+            page_title="サーバエラー",
             extra={
                 "error_code": 500,
                 "error_message": "内部エラーが発生しました",

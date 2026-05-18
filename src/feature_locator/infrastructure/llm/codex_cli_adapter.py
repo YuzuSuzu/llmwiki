@@ -88,32 +88,22 @@ def _build_prompt(request: LlmRequest) -> str:
     Returns:
         codex に渡す自然言語 prompt (日本語)。
 
-    設計判断:
-        - ``structured_results`` の上位 N 件のみを含める (流出最小化)。
-        - feature_id 等の ID 値は機密性低 (整数)、canonical_name / path は
-          機密性中なのでログには出さない。
-        - prompt 全体は str 1 つにする (codex CLI は引数で受ける)。
-
-    重要 (T24-AI):
-        prompt 冒頭で「コーディング系の対応案内をしない、即答する」と明示。
-        codex はデフォルトで「プロジェクト指示に従って作業します」のような
-        コーディング支援的な挨拶を返す癖があるため、対話モードではなく
-        Q&A モードであることを強く示す。
+    重要 (T24-AK):
+        codex は「役割設定の長文 + 質問」型 prompt を「指示」とみなし、
+        「承知しました」型の確認応答だけで終わる傾向がある。
+        本実装では役割説明を最小化し、質問を冒頭に置き、検索結果を後置、
+        最後に ``回答:`` で締めて codex に「ここに答えを書け」と伝える。
     """
     lines: list[str] = [
-        "あなたはユーザの質問に直接日本語で答える Q&A アシスタントです。",
-        "これはコーディング依頼ではなく、純粋な質問応答タスクです。",
-        "「承知しました」「作業します」「指示に従って」のような前置きは禁止。",
-        "以下の「検索結果」を主要な根拠として、ユーザの質問に日本語で簡潔に答えてください。",
-        "検索結果はファイルタイトル一覧 (漫画など) を含みます。",
-        "タイトルから内容が推測できる場合は、あなたの一般知識を補助的に使って構いません。",
-        "ただし「~と推測されます」のように根拠が一般知識である旨は明示してください。",
-        "検索結果に該当情報が無い場合は「該当する情報が見つかりませんでした」と返してください。",
+        # 質問を冒頭に置くことで「これは質問への即答タスク」と認識させる。
+        f"次の質問に日本語で簡潔に答えてください: {request.question.strip()}",
         "",
-        "# ユーザの質問",
-        request.question.strip(),
+        "回答にあたって以下の検索結果 (主にファイルタイトル) を主根拠としてください。",
+        "タイトルから内容が推測できる場合は一般知識で補って構いません",
+        "(その場合は「~と推測されます」と明示)。",
+        "前置き (承知しました / 作業します 等) は不要。本文のみ返してください。",
         "",
-        "# 検索結果 (上位):",
+        "# 検索結果",
     ]
 
     if not request.structured_results:
@@ -148,7 +138,7 @@ def _build_prompt(request: LlmRequest) -> str:
     lines.extend(
         [
             "",
-            "# 回答 (日本語、検索結果のみを根拠):",
+            "# 回答 (ここから日本語で本文のみ。前置き禁止)",
         ]
     )
     return "\n".join(lines)
@@ -219,13 +209,21 @@ class CodexCliAdapter(LlmAdapter):
         prompt = _build_prompt(request)
         clamped_timeout = min(int(timeout_sec), HARD_TIMEOUT_CEILING_SEC)
 
-        # ``--skip-git-repo-check``: T24-AJ で追加。codex CLI は既定で
-        # cwd が git リポジトリ内であることを要求する (safety check)。
-        # T24-AI で cwd を tempdir に隔離したため git 外となり、本フラグが必須。
+        # codex CLI を「単発 Q&A」モードで起動するための諸オプション。
+        # - ``--skip-git-repo-check`` (T24-AJ): cwd が git 外でも実行可。
+        # - ``--ignore-rules`` (T24-AK): AGENTS.md / CLAUDE.md / 系の
+        #   プロジェクト指示を無視。codex の「コーディング支援モード」化
+        #   を防ぐ。
+        # - ``--ignore-user-config`` (T24-AK): ~/.codex/config.toml の
+        #   instructions / profile 等のグローバル指示も無視。
+        # - ``--ephemeral`` (T24-AK): セッション履歴を残さない単発実行。
         cmd: list[str] = [
             self._codex_path,
             "exec",
             "--skip-git-repo-check",
+            "--ignore-rules",
+            "--ignore-user-config",
+            "--ephemeral",
             "--output-last-message",
             "-",
         ]

@@ -58,6 +58,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import tempfile
 import time
 
 from feature_locator.domain.models.llm import LlmMode, LlmRequest, LlmResponse
@@ -92,12 +93,22 @@ def _build_prompt(request: LlmRequest) -> str:
         - feature_id 等の ID 値は機密性低 (整数)、canonical_name / path は
           機密性中なのでログには出さない。
         - prompt 全体は str 1 つにする (codex CLI は引数で受ける)。
+
+    重要 (T24-AI):
+        prompt 冒頭で「コーディング系の対応案内をしない、即答する」と明示。
+        codex はデフォルトで「プロジェクト指示に従って作業します」のような
+        コーディング支援的な挨拶を返す癖があるため、対話モードではなく
+        Q&A モードであることを強く示す。
     """
     lines: list[str] = [
-        "あなたは社内ドキュメント検索基盤 Feature Locator のアシスタントです。",
-        "以下の「検索結果」のみを根拠として、ユーザの質問に日本語で簡潔に答えてください。",
+        "あなたはユーザの質問に直接日本語で答える Q&A アシスタントです。",
+        "これはコーディング依頼ではなく、純粋な質問応答タスクです。",
+        "「承知しました」「作業します」「指示に従って」のような前置きは禁止。",
+        "以下の「検索結果」を主要な根拠として、ユーザの質問に日本語で簡潔に答えてください。",
+        "検索結果はファイルタイトル一覧 (漫画など) を含みます。",
+        "タイトルから内容が推測できる場合は、あなたの一般知識を補助的に使って構いません。",
+        "ただし「~と推測されます」のように根拠が一般知識である旨は明示してください。",
         "検索結果に該当情報が無い場合は「該当する情報が見つかりませんでした」と返してください。",
-        "推測 / 創作 / 検索結果に無い情報の追加は禁止です。",
         "",
         "# ユーザの質問",
         request.question.strip(),
@@ -225,17 +236,25 @@ class CodexCliAdapter(LlmAdapter):
         )
         started = time.monotonic()
         try:
+            # T24-AI: codex は cwd 配下の AGENTS.md / CLAUDE.md / README を
+            # コンテキストとして読み込み、「コーディング支援モード」として
+            # 「承知しました、作業します」型の応答を返してしまう。Q&A 用途
+            # では Feature Locator プロジェクトの AGENTS.md は無関係なので、
+            # 空の一時ディレクトリで codex を実行することで context 汚染を
+            # 防ぐ。``TemporaryDirectory`` は with スコープを抜けると自動削除。
             # ``capture_output=True`` で stdout/stderr を取得。
             # ``text=True`` で str として扱う (UTF-8 既定)。
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=clamped_timeout,
-                check=False,
-                encoding="utf-8",
-                errors="replace",
-            )
+            with tempfile.TemporaryDirectory(prefix="fl_codex_qa_") as isolated_cwd:
+                completed = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=clamped_timeout,
+                    check=False,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=isolated_cwd,
+                )
         except subprocess.TimeoutExpired as exc:
             elapsed = time.monotonic() - started
             logger.warning(

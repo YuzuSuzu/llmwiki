@@ -2,10 +2,15 @@
   /ask 自然言語問い合わせページ (T14 Phase 8 / FR-11)
   - h1 必須 (a11y)
   - aria-live="polite" で回答エリアを通知
-  - external モードでは「Codex CLI 利用」を案内
-  - HTMX で部分更新 (POST /ask → #ask-response 差し替え)
+  - external モードは「Codex CLI を別途使う」案内
+  - none モードは無効化フラッシュ
+  - embedded / codex_cli モードは HTMX で部分更新 (POST /ask → #ask-response 差し替え)
+  - T24-AE: 新規モード "codex_cli" を "embedded" と同列に扱う (有効モード)
 -#}
 {% extends "layouts/default.html.j2" %}
+
+{# T24-AE: LLM 呼出が可能なモード一覧 (テンプレ複数箇所で参照するため変数化) #}
+{% set _llm_enabled_modes = ["embedded", "codex_cli"] %}
 
 {% block main %}
 <div class="max-w-max-content-width mx-auto p-gutter">
@@ -20,10 +25,13 @@
   {% elif llm_mode == "none" %}
     {% from "macros/flash.html.j2" import flash %}
     {{ flash('warning', 'LLM 機能は無効化されています (モード: なし)。', 'ask-none') }}
+  {% elif llm_mode == "codex_cli" %}
+    {% from "macros/flash.html.j2" import flash %}
+    {{ flash('warning', 'codex_cli モード: 質問と検索結果は OpenAI (ChatGPT) に外部送信されます。機密データには使用しないでください。', 'ask-codex') }}
   {% endif %}
 
   <form
-    {% if llm_mode == "embedded" %}
+    {% if llm_mode in _llm_enabled_modes %}
       hx-post="/ask"
       hx-target="#ask-response"
       hx-swap="innerHTML"
@@ -40,7 +48,7 @@
               placeholder="例: 在庫管理機能の最新仕様書はどこにありますか?"
               class="w-full bg-surface-container-low border border-outline-variant rounded p-3 focus:ring-2 focus:ring-primary focus:ring-offset-2 outline-none text-body-default text-on-surface"></textarea>
     <button type="submit"
-            {% if llm_mode != "embedded" %}disabled aria-disabled="true"{% endif %}
+            {% if llm_mode not in _llm_enabled_modes %}disabled aria-disabled="true"{% endif %}
             class="self-end px-4 py-2 bg-primary text-on-primary font-semibold rounded hover:bg-primary-container focus-ring disabled:opacity-50 disabled:cursor-not-allowed">
       質問する
     </button>

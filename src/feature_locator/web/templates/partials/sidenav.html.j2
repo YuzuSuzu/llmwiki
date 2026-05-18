@@ -7,11 +7,16 @@
   T22-B (R2-N-3): audit_viewer は監査ログ閲覧専用のため、
   Admin メニューを「Audit log」だけに限定する (ユーザ管理は非表示)。
 -#}
+{#-
+  T24-AO: 「フォルダ」メニューを削除。
+  /folder は ``?path=...`` 指定型の詳細ページで一覧 UI を持たず、
+  通常運用 (検索結果からの遷移リンク) も未配線で実用性がなかった。
+  URL 直叩きでアクセスする運用は残っているため handler 自体は削除しない。
+-#}
 {% set nav_items = [
   {"key": "search", "label": "検索", "icon": "search", "href": "/search"},
   {"key": "ask", "label": "質問 (LLM)", "icon": "smart_toy", "href": "/ask"},
-  {"key": "impact", "label": "影響範囲調査", "icon": "analytics", "href": "/impact/1"},
-  {"key": "folder", "label": "フォルダ", "icon": "folder", "href": "/folder"}
+  {"key": "impact", "label": "影響範囲調査", "icon": "analytics", "href": "/impact/1"}
 ] %}
 {% if current_user and current_user.is_admin %}
   {% set _ = nav_items.append({"key": "admin", "label": "管理", "icon": "settings", "href": "/ui/admin/users"}) %}

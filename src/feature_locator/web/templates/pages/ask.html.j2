@@ -9,17 +9,17 @@
 
 {% block main %}
 <div class="max-w-max-content-width mx-auto p-gutter">
-  <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">自然言語質問 (Ask)</h1>
+  <h1 class="font-headline-xl text-headline-xl text-on-surface mb-2">自然言語質問</h1>
   <p class="text-body-default text-on-surface-variant mb-6">
     社内ドキュメントの可視範囲に基づいた回答を生成します。LLM は ACL を超える情報は返しません。
   </p>
 
   {% if llm_mode == "external" %}
     {% from "macros/flash.html.j2" import flash %}
-    {{ flash('info', '本サーバは external モードのため、回答生成は Codex CLI 側で行います。tools/ask.py を実行してください。', 'ask-external') }}
+    {{ flash('info', '本サーバは外部モードのため、回答生成は Codex CLI 側で行います。tools/ask.py を実行してください。', 'ask-external') }}
   {% elif llm_mode == "none" %}
     {% from "macros/flash.html.j2" import flash %}
-    {{ flash('warning', 'LLM 機能は無効化されています (mode=none)。', 'ask-none') }}
+    {{ flash('warning', 'LLM 機能は無効化されています (モード: なし)。', 'ask-none') }}
   {% endif %}
 
   <form

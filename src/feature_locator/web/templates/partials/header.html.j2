@@ -11,11 +11,11 @@
     </a>
   </div>
   <div class="flex items-center gap-3">
-    <span class="font-label-caps text-label-caps text-on-surface-variant bg-surface-container px-2 py-1 rounded hidden lg:inline">INTERNAL - LAN ONLY</span>
+    <span class="font-label-caps text-label-caps text-on-surface-variant bg-surface-container px-2 py-1 rounded hidden lg:inline">社内専用 - LAN のみ</span>
     {% if current_user %}
     <span class="font-body-sm text-body-sm text-on-surface-variant hidden md:inline">
       {{ current_user.display_name or current_user.username }}
-      {% if current_user.is_admin %}<span class="ml-1 bg-primary-container text-on-primary-container px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase">admin</span>{% endif %}
+      {% if current_user.is_admin %}<span class="ml-1 bg-primary-container text-on-primary-container px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase">管理者</span>{% endif %}
     </span>
     <a href="/logout" class="font-body-sm text-body-sm text-primary hover:underline focus-ring rounded px-2 py-1">サインアウト</a>
     {% endif %}

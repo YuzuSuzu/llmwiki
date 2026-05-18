@@ -129,15 +129,21 @@ class LlmConfig:
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """``auth`` セクション (T24-AA)。
+    """``auth`` セクション (T24-AA / T24-AG)。
 
     Attributes:
         totp_required: admin ユーザに対する TOTP 検証を要求するか。
             既定 ``False`` = 開発・PoC では admin も password のみで通る。
             production では ``true`` を強く推奨する (NFR-S-04 / 2FA 要件)。
+        acl_enforce: NTFS ACL ベースの可視性 filter を強制するか (T24-AG)。
+            既定 ``False`` = ``file_acls`` テーブルを参照せず全件可視扱い。
+            ``acl-sync`` 未実行の開発機で「賢者」等の検索を成立させるための
+            緩和設定。``true`` で本来の SID ベース ACL filter (NFR-S-04 /
+            可視性ガード)。production では ``true`` を強く推奨。
     """
 
     totp_required: bool = False
+    acl_enforce: bool = False
 
 
 @dataclass(frozen=True)
@@ -372,4 +378,9 @@ def _coerce_auth(raw: dict[str, Any] | None) -> AuthConfig:
         raise ValueError(
             f"config.auth.totp_required must be bool, got {type(totp_required).__name__}"
         )
-    return AuthConfig(totp_required=totp_required)
+    acl_enforce = raw.get("acl_enforce", False)
+    if not isinstance(acl_enforce, bool):
+        raise ValueError(
+            f"config.auth.acl_enforce must be bool, got {type(acl_enforce).__name__}"
+        )
+    return AuthConfig(totp_required=totp_required, acl_enforce=acl_enforce)

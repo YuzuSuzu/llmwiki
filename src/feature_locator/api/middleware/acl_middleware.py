@@ -49,7 +49,14 @@ async def ensure_visible_file_ids(request: Request) -> set[int] | None:
 
     Returns:
         visible file_id 集合。session 無し / sid 未マップなら ``None``。
+        T24-AG: ``config.auth.acl_enforce=False`` の場合も ``None`` を返し
+        全件可視扱いにする (開発機で acl-sync 未実行でも検索結果を返す)。
     """
+    # T24-AG: ACL 強制 OFF (config.auth.acl_enforce=False) なら早期 None。
+    # container が無いテストでは default True で従来動作維持。
+    container = getattr(request.app.state, "container", None)
+    if container is not None and not getattr(container, "acl_enforce", True):
+        return None
     session = getattr(request.state, "session", None)
     if session is None or session.user.sid is None:
         return None

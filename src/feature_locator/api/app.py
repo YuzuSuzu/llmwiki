@@ -177,6 +177,7 @@ def _build_container(
     llm_cfg: LlmConfig | None = None,
     *,
     totp_required: bool = True,
+    acl_enforce: bool = True,
 ) -> AppContainer:
     """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。
 
@@ -224,6 +225,7 @@ def _build_container(
         ask_services=ask_services,
         app_engine=app_engine,
         audit_engine=audit_engine,
+        acl_enforce=acl_enforce,
     )
 
 
@@ -284,8 +286,15 @@ def create_app(
         totp_required = (
             config.auth.totp_required if config is not None else True
         )
+        # T24-AG: 同様に auth.acl_enforce。config 未指定なら True (本来の ACL)。
+        acl_enforce = (
+            config.auth.acl_enforce if config is not None else True
+        )
         container = _build_container(
-            resolved_db, llm_cfg=llm_cfg, totp_required=totp_required
+            resolved_db,
+            llm_cfg=llm_cfg,
+            totp_required=totp_required,
+            acl_enforce=acl_enforce,
         )
 
     app = FastAPI(title=title, version=version)

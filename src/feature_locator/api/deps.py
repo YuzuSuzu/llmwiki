@@ -61,6 +61,11 @@ class AppContainer:
     app_engine: Engine | None = None
     #: T24-M: audit_log 専用 ``Engine`` (busy_timeout=30s、writer 単一化用)。
     audit_engine: Engine | None = None
+    #: T24-AG: NTFS ACL ベース可視性 filter を強制するか。
+    #: ``False`` (既定) なら ``ensure_visible_file_ids`` が常に ``None``
+    #: (全件可視) を返す。``config.auth.acl_enforce: true`` で本来の SID
+    #: ベース ACL filter を有効化する (production 推奨)。
+    acl_enforce: bool = False
 
 
 def get_container(request: Request) -> AppContainer:

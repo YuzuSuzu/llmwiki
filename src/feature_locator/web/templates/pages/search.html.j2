@@ -59,16 +59,29 @@
     {{ flash('error', error_message, 'search-error') }}
   {% endif %}
 
+  {#-
+    T24-AN: facet panel (カテゴリ / 期間) を一時非表示。
+    Stitch UI 由来の UI 要素だが、handler 側 (search_page) も
+    SearchService も category / period パラメタを一切使っておらず
+    完全 no-op の状態だったため、ユーザの混乱を避けて UI から外す。
+    本来の features カテゴリ filter を実装するまでの暫定処置。
+    元の include はテンプレに残し、必要になったら ``{% if False %}`` を
+    外すだけで復活可能にしておく。
+  -#}
+  {% if False %}
   <div class="flex flex-col lg:flex-row gap-gutter">
-    {# Facet sidebar (mobile: 折りたたみ) #}
     <div class="lg:w-[260px] shrink-0">
       {% include "partials/facet_panel.html.j2" %}
     </div>
-
-    {# Results region (T24-AC: partial 化、HTMX 時の重複表示を防ぐ) #}
     <div id="search-results" aria-live="polite" class="flex-1">
       {% include "partials/search_results.html.j2" %}
     </div>
   </div>
+  {% else %}
+  {# Results region のみ (facet なし) #}
+  <div id="search-results" aria-live="polite">
+    {% include "partials/search_results.html.j2" %}
+  </div>
+  {% endif %}
 </div>
 {% endblock %}

@@ -7,16 +7,16 @@
   <span class="text-body-sm text-on-surface-variant">{{ summary }}</span>
   <div class="flex gap-2">
     {% if prev_url %}
-    <a href="{{ prev_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">Prev</a>
+    <a href="{{ prev_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">前へ</a>
     {% else %}
     <button type="button" disabled aria-disabled="true"
-            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">Prev</button>
+            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">前へ</button>
     {% endif %}
     {% if next_url %}
-    <a href="{{ next_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">Next</a>
+    <a href="{{ next_url }}" class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-on-surface text-body-sm hover:bg-surface-container-lowest focus-ring">次へ</a>
     {% else %}
     <button type="button" disabled aria-disabled="true"
-            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">Next</button>
+            class="px-3 py-1 border border-outline-variant rounded bg-surface-card text-outline-variant text-body-sm cursor-not-allowed">次へ</button>
     {% endif %}
   </div>
 </nav>

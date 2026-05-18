@@ -12,7 +12,7 @@
 
   <p class="text-body-sm text-outline mb-4 flex items-center gap-1">
     <span aria-hidden="true" class="material-symbols-outlined text-[16px]">info</span>
-    Counts reflect accessible scope
+    件数はアクセス可能な範囲のみを反映します
   </p>
 
   <form hx-get="/search"
@@ -24,22 +24,22 @@
     <input type="hidden" name="q" value="{{ query }}">
 
     <fieldset aria-controls="search-results">
-      <legend class="text-body-sm font-semibold mb-2">Category</legend>
+      <legend class="text-body-sm font-semibold mb-2">カテゴリ</legend>
       <div class="space-y-2">
-        {% for cat in ["Requirements", "Design", "Implementation"] %}
+        {% for cat in [["requirements", "要件"], ["design", "設計"], ["implementation", "実装"]] %}
         <label class="flex items-center gap-2 cursor-pointer">
-          <input type="checkbox" name="category" value="{{ cat|lower }}"
+          <input type="checkbox" name="category" value="{{ cat[0] }}"
                  class="rounded border-outline text-primary focus:ring-2 focus:ring-primary focus:ring-offset-2 h-4 w-4">
-          <span class="text-body-sm text-on-surface flex-1">{{ cat }}</span>
+          <span class="text-body-sm text-on-surface flex-1">{{ cat[1] }}</span>
         </label>
         {% endfor %}
       </div>
     </fieldset>
 
     <fieldset aria-controls="search-results">
-      <legend class="text-body-sm font-semibold mb-2">Period</legend>
+      <legend class="text-body-sm font-semibold mb-2">期間</legend>
       <div class="space-y-2">
-        {% for p in [["all","All"], ["7d","Last 7 days"], ["30d","Last 30 days"], ["1y","Last year"]] %}
+        {% for p in [["all","すべて"], ["7d","直近 7 日"], ["30d","直近 30 日"], ["1y","直近 1 年"]] %}
         <label class="flex items-center gap-2 cursor-pointer">
           <input type="radio" name="period" value="{{ p[0] }}" {% if loop.first %}checked{% endif %}
                  class="border-outline text-primary focus:ring-2 focus:ring-primary focus:ring-offset-2 h-4 w-4">

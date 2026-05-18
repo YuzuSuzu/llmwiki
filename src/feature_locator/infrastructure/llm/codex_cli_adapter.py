@@ -219,7 +219,16 @@ class CodexCliAdapter(LlmAdapter):
         prompt = _build_prompt(request)
         clamped_timeout = min(int(timeout_sec), HARD_TIMEOUT_CEILING_SEC)
 
-        cmd: list[str] = [self._codex_path, "exec", "--output-last-message", "-"]
+        # ``--skip-git-repo-check``: T24-AJ で追加。codex CLI は既定で
+        # cwd が git リポジトリ内であることを要求する (safety check)。
+        # T24-AI で cwd を tempdir に隔離したため git 外となり、本フラグが必須。
+        cmd: list[str] = [
+            self._codex_path,
+            "exec",
+            "--skip-git-repo-check",
+            "--output-last-message",
+            "-",
+        ]
         if self._model:
             cmd.extend(["-m", self._model])
         # prompt は最後の位置引数として渡す。codex CLI は単一文字列を受ける。

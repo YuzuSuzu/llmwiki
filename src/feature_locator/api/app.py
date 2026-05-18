@@ -144,6 +144,7 @@ def _build_ask_services(
     search_service: Any,
     acl_query_service: Any,
     audit_service: Any,
+    acl_enforce: bool = True,
 ) -> AskServices:
     """``AskServices`` を組み立てる (T14 Phase 8)。
 
@@ -169,6 +170,7 @@ def _build_ask_services(
         acl_query_service=acl_query_service,
         audit_service=audit_service,
         config=cfg,
+        acl_enforce=acl_enforce,
     )
 
 
@@ -212,6 +214,7 @@ def _build_container(
         search_service=search,
         acl_query_service=acl_services.query_service,
         audit_service=audit_services.audit_service,
+        acl_enforce=acl_enforce,
     )
     return AppContainer(
         auth_services=auth_services,

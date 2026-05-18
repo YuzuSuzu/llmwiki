@@ -109,13 +109,30 @@ def _build_prompt(request: LlmRequest) -> str:
         lines.append("(該当なし)")
     else:
         # 上位 N 件のみ。多すぎる結果を送ると prompt が巨大化する。
+        # T24-AH: dict の ``type`` (feature / file) で表示形式を切替。
         for idx, result in enumerate(
             request.structured_results[:MAX_STRUCTURED_RESULTS_IN_PROMPT], start=1
         ):
-            name = result.get("canonical_name", "(no name)")
-            score = result.get("score", "")
-            file_count = result.get("file_count", "")
-            lines.append(f"{idx}. {name} (score={score}, file_count={file_count})")
+            rtype = result.get("type", "feature")
+            if rtype == "file":
+                # ファイル/フォルダ由来 (search_files)。
+                # タイトル相当として file_name を、所在として folder_label を提示。
+                name = result.get("file_name", "(no name)")
+                folder = result.get("folder_label") or "(no folder)"
+                match_in = result.get("match_in", "")
+                lines.append(
+                    f"{idx}. [ファイル] {name} "
+                    f"(フォルダ={folder}, ヒット箇所={match_in})"
+                )
+            else:
+                # 既存 feature 由来 (機能名検索)。
+                name = result.get("canonical_name", "(no name)")
+                score = result.get("score", "")
+                file_count = result.get("file_count", "")
+                lines.append(
+                    f"{idx}. [機能] {name} "
+                    f"(score={score}, file_count={file_count})"
+                )
 
     lines.extend(
         [

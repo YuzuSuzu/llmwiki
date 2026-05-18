@@ -103,11 +103,28 @@ def _hit_to_dict(hit: FeatureHit) -> dict[str, Any]:
     ``feature_id`` を Pre 検証で照合する。
     """
     return {
+        "type": "feature",  # T24-AH: file 由来 hit と区別
         "feature_id": int(hit.feature_id),
         "canonical_name": str(hit.canonical_name),
         "file_count": int(hit.file_count),
         "project_labels": list(hit.project_labels),
         "score": float(hit.score),
+    }
+
+
+def _file_hit_to_dict(fh: Any) -> dict[str, Any]:
+    """T24-AH: ``FileHit`` を LLM 送信用 dict に変換する。
+
+    Feature 抽出されないファイル (漫画 .zip / .rar 等) でも path / name /
+    folder_label から検索ヒットを LLM に渡せるようにする。
+    """
+    return {
+        "type": "file",
+        "file_id": int(fh.file_id),
+        "source_path": str(fh.source_path),
+        "file_name": str(fh.file_name),
+        "folder_label": fh.folder_label,
+        "match_in": str(fh.match_in),
     }
 
 
@@ -134,14 +151,24 @@ class AskService:
         acl_query_service: AclQueryService | None,
         audit_service: AuditService | None,
         config: AskServiceConfig | None = None,
+        acl_enforce: bool = True,
     ) -> None:
-        """初期化。"""
+        """初期化。
+
+        Args:
+            acl_enforce: T24-AH。``False`` (= ``config.auth.acl_enforce=False``
+                由来) のとき Pre/Post guardrail を skip する。ACL 未同期で
+                ``visible_file_ids`` が空 set のときに全 hit が violated と
+                判定される問題を回避するための緩和モード。production では
+                ``True`` を維持すること (ACL バイパス防止)。
+        """
         self._llm = llm_adapter
         self._guardrail = guardrail
         self._search = search_service
         self._acl = acl_query_service
         self._audit = audit_service
         self._config = config or AskServiceConfig()
+        self._acl_enforce = bool(acl_enforce)
 
     @property
     def mode(self) -> LlmMode:
@@ -212,7 +239,7 @@ class AskService:
                 status="not_available", reason="LLM is disabled (mode=none)"
             )
 
-        # 1) ACL 解決 + 2) Search
+        # 1) ACL 解決 + 2) Search (features + files 両方)
         visible_files = await self._resolve_visible_file_ids(requesting_sid)
         hits = await asyncio.to_thread(
             self._search.search,
@@ -221,7 +248,25 @@ class AskService:
             offset=0,
             visible_file_ids=visible_files,
         )
-        structured = tuple(_hit_to_dict(h) for h in hits)
+        # T24-AH: ファイル名/パス検索 も併用し、features 化されないファイル
+        # (漫画 zip/rar 等) もタイトル一覧として LLM に提示する。
+        file_hits: list[Any] = []
+        try:
+            file_hits = await asyncio.to_thread(
+                self._search.search_files,
+                question,
+                limit=self._config.max_search_context,
+                visible_file_ids=visible_files,
+            )
+        except (LookupError, ValueError, AttributeError) as exc:
+            # search_files 未対応 / 失敗時は features のみで継続 (fail-soft)
+            logger.info(
+                "ask: search_files unavailable, proceeding with features only",
+                extra={"error": _safe_error_message(exc)},
+            )
+        structured = tuple(_hit_to_dict(h) for h in hits) + tuple(
+            _file_hit_to_dict(fh) for fh in file_hits
+        )
         # R1-C-1: visible_feature_ids は ACL の独立クエリから取得する。
         # ``structured_results`` 由来だとトートロジー (常に ok) になるため。
         visible_features_set = await self._resolve_visible_feature_ids(
@@ -244,28 +289,36 @@ class AskService:
             visible_file_ids=visible_file_ids,
             structured_results=structured,
         )
-        pre = self._guardrail.verify_pre(request)
-        if not pre.ok:
+        # T24-AH: acl_enforce=False 時は guardrail をバイパス
+        # (ACL 未同期で visible が空 set のとき全 hit が violated になる回避)。
+        if self._acl_enforce:
+            pre = self._guardrail.verify_pre(request)
+            if not pre.ok:
+                logger.warning(
+                    "llm pre-guard failed",
+                    extra={
+                        "sid": requesting_sid,
+                        "violated": len(pre.violated_keys),
+                    },
+                )
+                self._record_audit(
+                    user_id=user_id,
+                    allowed=False,
+                    action_status="pre_failed",
+                    query=question,
+                    meta=_guardrail_meta(pre),
+                )
+                return AskReport(
+                    status="validation_failed",
+                    guardrail=pre,
+                    # R1-M-4: validation_failed 時の sources は外部出力に
+                    # 使用しない (canonical_name 等が含まれるため、誤用防止)。
+                    sources=(),
+                )
+        else:
             logger.warning(
-                "llm pre-guard failed",
-                extra={
-                    "sid": requesting_sid,
-                    "violated": len(pre.violated_keys),
-                },
-            )
-            self._record_audit(
-                user_id=user_id,
-                allowed=False,
-                action_status="pre_failed",
-                query=question,
-                meta=_guardrail_meta(pre),
-            )
-            return AskReport(
-                status="validation_failed",
-                guardrail=pre,
-                # R1-M-4: validation_failed 時の sources は外部出力に
-                # 使用しない (canonical_name 等が含まれるため、誤用防止)。
-                sources=(),
+                "llm pre-guard skipped (acl_enforce=False)",
+                extra={"sid": requesting_sid},
             )
 
         # 4) LLM 呼出 (失敗時は AC-05b: リトライ禁止)
@@ -300,30 +353,36 @@ class AskService:
             )
             return AskReport(status="error", reason="llm_error", sources=structured)
 
-        # 5) Post verify
-        post = self._guardrail.verify_post(response, request)
-        if not post.ok:
-            # AC-05b.3: 全体破棄 + 汎用エラー + リトライ禁止
+        # 5) Post verify (T24-AH: acl_enforce=False 時は bypass)
+        if self._acl_enforce:
+            post = self._guardrail.verify_post(response, request)
+            if not post.ok:
+                # AC-05b.3: 全体破棄 + 汎用エラー + リトライ禁止
+                logger.warning(
+                    "llm post-guard failed; discarding response",
+                    extra={
+                        "sid": requesting_sid,
+                        "violated": len(post.violated_keys),
+                    },
+                )
+                self._record_audit(
+                    user_id=user_id,
+                    allowed=False,
+                    action_status="post_failed",
+                    query=question,
+                    meta=_guardrail_meta(post),
+                )
+                return AskReport(
+                    status="validation_failed",
+                    guardrail=post,
+                    # R1-M-4: validation_failed 時の sources は外部出力に
+                    # 使用しない (canonical_name 等が含まれるため、誤用防止)。
+                    sources=(),
+                )
+        else:
             logger.warning(
-                "llm post-guard failed; discarding response",
-                extra={
-                    "sid": requesting_sid,
-                    "violated": len(post.violated_keys),
-                },
-            )
-            self._record_audit(
-                user_id=user_id,
-                allowed=False,
-                action_status="post_failed",
-                query=question,
-                meta=_guardrail_meta(post),
-            )
-            return AskReport(
-                status="validation_failed",
-                guardrail=post,
-                # R1-M-4: validation_failed 時の sources は外部出力に
-                # 使用しない (canonical_name 等が含まれるため、誤用防止)。
-                sources=(),
+                "llm post-guard skipped (acl_enforce=False)",
+                extra={"sid": requesting_sid},
             )
 
         # 6) ok 監査記録
@@ -488,6 +547,7 @@ def build_ask_services(
     audit_service: AuditService | None,
     config: AskServiceConfig | None = None,
     guardrail: LlmGuardrail | None = None,
+    acl_enforce: bool = True,
 ) -> AskServices:
     """``LlmAdapter`` を渡して ``AskServices`` を組み立てる。"""
     cfg = config or AskServiceConfig()
@@ -499,6 +559,7 @@ def build_ask_services(
         acl_query_service=acl_query_service,
         audit_service=audit_service,
         config=cfg,
+        acl_enforce=acl_enforce,
     )
     return AskServices(
         ask_service=service,

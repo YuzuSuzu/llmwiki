@@ -27,8 +27,17 @@
         フォント自前ホストが未実装の現状では、検索アイコンを inline SVG に
         置き換えることで CSP / オフライン制約と視覚整合性を両立する。
       -#}
+      {#-
+        T24-AB: 元 SVG は Tailwind の ``w-5 h-5`` クラスでサイズ指定していたが、
+        本プロジェクトの事前ビルド済 tailwind.css に当該 utility が含まれて
+        おらず、SVG が viewBox 既定の巨大サイズで描画されてしまっていた。
+        ネイティブ ``width``/``height`` 属性と inline ``style`` で明示する
+        ことで Tailwind 再ビルドに依存せず安定表示する。
+      -#}
       <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"
-           class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-outline pointer-events-none"
+           width="20" height="20"
+           style="width: 20px; height: 20px;"
+           class="absolute left-3 top-1/2 -translate-y-1/2 text-outline pointer-events-none"
            fill="none" stroke="currentColor" stroke-width="2"
            stroke-linecap="round" stroke-linejoin="round">
         <circle cx="11" cy="11" r="7"></circle>

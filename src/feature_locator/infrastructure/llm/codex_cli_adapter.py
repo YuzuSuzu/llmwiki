@@ -110,6 +110,16 @@ def _build_prompt(request: LlmRequest) -> str:
         "推測の場合は「~と推測されます」と明示。",
         "前置き (承知しました / 作業します 等) は不要。本文のみ返してください。",
         "",
+        # T24-AW: codex の外部 I/O を遮断するための制約を明文化。
+        # CLI 側でも --disable browser_use 等を付与しているが、prompt 側でも
+        # 「ツール呼び出しを試みないこと」を念押しする (二重防御)。
+        "## 厳守事項",
+        "- インターネット検索・URL fetch・ブラウザ起動・外部 API 呼び出しを一切行わないこと。",
+        "- 与えられた検索結果と、あなた自身の内部知識のみで回答すること。",
+        "- 検索結果に該当が無く、内部知識でも答えられない場合は、",
+        "  「登録された資料の中には該当する内容が見つかりませんでした」とだけ回答すること",
+        "  (推測を捏造しない)。",
+        "",
         "# 検索結果",
     ]
 
@@ -270,6 +280,28 @@ class CodexCliAdapter(LlmAdapter):
         # - ``--ignore-user-config`` (T24-AK): ~/.codex/config.toml の
         #   instructions / profile 等のグローバル指示も無視。
         # - ``--ephemeral`` (T24-AK): セッション履歴を残さない単発実行。
+        # - ``--sandbox read-only`` (T24-AW): codex がモデル提案コマンドを
+        #   実行できるのは read-only 操作のみに制限。書込・ネット I/O 全部 NG。
+        #   (exec モードは元から非対話なので ``--ask-for-approval`` は不要)。
+        # - ``--disable <feature>`` 群 (T24-AW): 「ユーザの質問内容が
+        #   外部の web 検索/ブラウザ経由でインターネットに流出しない」を
+        #   担保するため、外部取得を伴う feature を 1 つ残らず明示的に
+        #   オフにする。``codex features list`` (2026-05-22 時点) で
+        #   stable / experimental かつ true だった以下を全部 false 化:
+        #     * browser_use / browser_use_external / in_app_browser
+        #       → モデルがブラウザを操作して URL を開くのを抑止。
+        #     * computer_use
+        #       → モデルがブラウザ含む GUI を操作するのを抑止。
+        #     * search_tool / web_search_cached / web_search_request
+        #       → 既に removed/deprecated で false だが、将来の re-enable
+        #         に備えて明示。
+        #   ``--search`` フラグも一切付けない (付けると Responses API の
+        #   ``web_search`` ツールが有効になり、検索クエリが OpenAI 越し
+        #   に外部検索エンジンに渡る)。
+        #
+        # この設定下では codex は「prompt に書かれた検索結果 + LLM 内部
+        # 知識」のみで回答する。OpenAI への prompt 送信は依然発生するが、
+        # そこから先の二次的な外部検索は遮断される。
         cmd: list[str] = [
             self._codex_path,
             "exec",
@@ -277,6 +309,22 @@ class CodexCliAdapter(LlmAdapter):
             "--ignore-rules",
             "--ignore-user-config",
             "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--disable",
+            "browser_use",
+            "--disable",
+            "browser_use_external",
+            "--disable",
+            "in_app_browser",
+            "--disable",
+            "computer_use",
+            "--disable",
+            "search_tool",
+            "--disable",
+            "web_search_cached",
+            "--disable",
+            "web_search_request",
             "--output-last-message",
             "-",
         ]

@@ -128,6 +128,26 @@ def _file_hit_to_dict(fh: Any) -> dict[str, Any]:
     }
 
 
+def _body_hit_to_dict(bh: Any) -> dict[str, Any]:
+    """T24-AT: ``BodyHit`` を LLM 送信用 dict に変換する。
+
+    本文 (Word/Excel/PowerPoint/Markdown/TXT) から得た snippet は
+    codex への根拠資料として最重要。``<mark>`` タグは codex プロンプトでは
+    ノイズになるため除去してプレーンテキスト化する。
+    """
+    snippet = str(bh.snippet or "")
+    # FTS5 が返す <mark>...</mark> タグを除去 (本文だけ残す)。
+    snippet = snippet.replace("<mark>", "").replace("</mark>", "")
+    return {
+        "type": "body",
+        "file_id": int(bh.file_id),
+        "source_path": str(bh.source_path),
+        "file_name": str(bh.file_name),
+        "folder_label": bh.folder_label,
+        "snippet": snippet,
+    }
+
+
 @dataclass(frozen=True)
 class AskServiceConfig:
     """AskService の挙動設定 (定数を上書きする際に利用)。"""
@@ -264,8 +284,30 @@ class AskService:
                 "ask: search_files unavailable, proceeding with features only",
                 extra={"error": _safe_error_message(exc)},
             )
-        structured = tuple(_hit_to_dict(h) for h in hits) + tuple(
-            _file_hit_to_dict(fh) for fh in file_hits
+
+        # T24-AT: 本文 FTS5 (body_fts trigram) で Word/Excel/PowerPoint の
+        # 中身も検索し、snippet を LLM の根拠資料に含める。
+        # これにより「ファイル名は『切削』だが中身に『先端点制御』が含まれる」
+        # ようなケースで codex が正しい根拠で回答できる。
+        body_hits: list[Any] = []
+        if len(question.strip()) >= 3:
+            try:
+                body_hits = await asyncio.to_thread(
+                    self._search.search_bodies,
+                    question,
+                    limit=self._config.max_search_context,
+                    visible_file_ids=visible_files,
+                )
+            except (LookupError, ValueError, AttributeError) as exc:
+                logger.info(
+                    "ask: search_bodies unavailable, proceeding without body hits",
+                    extra={"error": _safe_error_message(exc)},
+                )
+
+        structured = (
+            tuple(_hit_to_dict(h) for h in hits)
+            + tuple(_file_hit_to_dict(fh) for fh in file_hits)
+            + tuple(_body_hit_to_dict(bh) for bh in body_hits)
         )
         # R1-C-1: visible_feature_ids は ACL の独立クエリから取得する。
         # ``structured_results`` 由来だとトートロジー (常に ok) になるため。

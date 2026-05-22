@@ -43,6 +43,7 @@ from feature_locator.domain.models.similarity import (
 
 # Re-export raw DTOs so application 層が ``db.raw`` を import せずに使える。
 __all__ = [
+    "BodyHitRow",
     "CooccurrenceUpsert",
     "FeatureMentionRow",
     "FileForGroup",
@@ -64,6 +65,27 @@ class FeatureMentionRow:
     file_id: int
     folder_path: str
     classifier_category: str | None
+
+
+@dataclass(frozen=True)
+class BodyHitRow:
+    """T24-AQ: ``body_fts`` MATCH の 1 ヒット (DB 層 DTO)。
+
+    Attributes:
+        file_id: ``files.file_id``。
+        snippet: FTS5 ``snippet()`` で得た本文抜粋 (``<mark>`` タグ含む)。
+        source_path: 元ファイルの絶対パス。
+        file_name: ファイル名。
+        folder_label: ``folders.label``。
+        modified_at: 更新日時 (UI 表示用、ISO8601 文字列)。
+    """
+
+    file_id: int
+    snippet: str
+    source_path: str
+    file_name: str
+    folder_label: str | None
+    modified_at: str | None
 
 
 @dataclass(frozen=True)
@@ -387,6 +409,117 @@ class SqlAlchemySimilarityGateway:
                 )
             )
         return out
+
+    def search_files_by_body(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        visible_file_ids: set[int] | None = None,
+        snippet_window: int = 80,
+    ) -> list["BodyHitRow"]:
+        """T24-AQ: ``body_fts`` (trigram FTS5) で本文検索する。
+
+        Word / Excel / PowerPoint の本文 (markitdown で Markdown 化済) が
+        ``files.body`` に格納され、トリガで ``body_fts`` に同期される。
+        本メソッドは ``MATCH`` クエリで日本語含む本文を高速検索し、
+        FTS5 組込み ``snippet()`` で抜粋を返す。
+
+        Args:
+            query: 検索語 (FTS5 用にエスケープ済の形で内部組立)。
+            limit: SQL LIMIT (UI 表示件数の上限)。
+            visible_file_ids: ACL 可視 file_id (None なら全件可視)。
+            snippet_window: snippet 抜粋のトークン数 (FTS5 ``snippet`` 第 5 引数)。
+
+        Returns:
+            ``BodyHitRow`` のリスト。modified_at 降順 (新しい順)。
+            FTS5 ``rank`` は trigram tokenizer では BM25 が機能しにくいため、
+            並びは modified_at を優先する (UX 上、新しい資料を上位に出す)。
+
+        備考:
+            FTS5 trigram は 3 文字ごとに index されるため、2 文字以下の query は
+            ヒット件数が膨大になりやすい。アプリ層で「3 文字未満は本文検索 skip」
+            のガードを入れることを推奨。
+        """
+        if not query:
+            return []
+        if visible_file_ids is not None and not visible_file_ids:
+            return []
+
+        # FTS5 MATCH 構文の特殊文字 (" - * ( ) : 等) を含む query は
+        # ダブルクオートで囲んで「フレーズ検索」として扱う。
+        # 内部のダブルクオートは "" にエスケープ。
+        safe_q = query.replace('"', '""')
+        match_expr = f'"{safe_q}"'
+
+        # FTS5 snippet(table, columnIdx, start, end, ellipsis, tokens)
+        # columnIdx=0 (content), start/end タグは <mark> でハイライト表示用、
+        # ellipsis='…'、tokens=snippet_window で前後文字を抜粋する。
+        sql = text(
+            "SELECT b.file_id, "
+            "       snippet(body_fts, 0, '<mark>', '</mark>', '…', :win) AS snip, "
+            "       f.source_path, f.file_name, fo.label, f.modified_at "
+            "  FROM body_fts b "
+            "  JOIN files f ON f.file_id = b.file_id "
+            "  JOIN folders fo ON fo.folder_id = f.folder_id "
+            " WHERE body_fts MATCH :q "
+            "   AND f.status = 'active' "
+            " ORDER BY f.modified_at DESC NULLS LAST, f.file_id "
+            " LIMIT :lim"
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                sql,
+                {
+                    "q": match_expr,
+                    "lim": int(limit),
+                    "win": int(snippet_window),
+                },
+            ).fetchall()
+
+        out: list[BodyHitRow] = []
+        for r in rows:
+            file_id = int(r[0])
+            if visible_file_ids is not None and file_id not in visible_file_ids:
+                continue
+            out.append(
+                BodyHitRow(
+                    file_id=file_id,
+                    snippet=str(r[1] or ""),
+                    source_path=str(r[2]),
+                    file_name=str(r[3]),
+                    folder_label=str(r[4]) if r[4] is not None else None,
+                    modified_at=str(r[5]) if r[5] is not None else None,
+                )
+            )
+        return out
+
+    def fetch_body_excerpt(
+        self,
+        file_id: int,
+        *,
+        max_chars: int = 1200,
+    ) -> str | None:
+        """T24-AT: 指定 file_id の ``files.body`` 先頭を返す (LLM 根拠資料用)。
+
+        Args:
+            file_id: 対象ファイル ID。
+            max_chars: 取得する最大文字数 (codex prompt 肥大化を防ぐため)。
+
+        Returns:
+            本文先頭 max_chars 文字。body が NULL or 空なら None。
+        """
+        sql = text(
+            "SELECT body FROM files WHERE file_id = :fid AND status = 'active'"
+        )
+        with self._engine.connect() as conn:
+            row = conn.execute(sql, {"fid": int(file_id)}).fetchone()
+        if row is None or not row[0]:
+            return None
+        body = str(row[0])
+        if len(body) <= max_chars:
+            return body
+        return body[:max_chars] + "…"
 
     def get_archived_folder_ids(self) -> set[int]:
         """``folders.is_old_or_archive=1`` の ``folder_id`` 集合。"""

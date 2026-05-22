@@ -87,6 +87,31 @@ class FileHit:
     match_in: str
 
 
+@dataclass(frozen=True)
+class BodyHit:
+    """T24-AR: 本文 (Word/Excel/PowerPoint) のヒット 1 件 (application 層 DTO)。
+
+    本 DTO はファイル名やパスでなく ``files.body`` (markitdown 変換結果) の
+    内容にヒットした証跡を表す。``snippet`` は FTS5 ``snippet()`` 関数が
+    返すマーカ付き本文抜粋で、``<mark>`` タグでクエリ周辺をハイライトする。
+
+    Attributes:
+        file_id: ``files.file_id``。
+        source_path: 元ファイルの絶対パス。
+        file_name: ファイル名。
+        folder_label: ``folders.label``。
+        snippet: 本文抜粋 (``<mark>`` ハイライトを含む HTML 安全文字列)。
+        modified_at: 更新日時 (新しい順表示用)。
+    """
+
+    file_id: int
+    source_path: str
+    file_name: str
+    folder_label: str | None
+    snippet: str
+    modified_at: str | None
+
+
 def _score(name: str, query: str) -> float:
     """case-insensitive な簡易スコア (matchlen / len(name))。
 
@@ -381,6 +406,54 @@ class SearchService:
         return hits
 
 
+    def search_bodies(
+        self,
+        query: str,
+        *,
+        limit: int = 30,
+        visible_file_ids: set[int] | None = None,
+    ) -> list[BodyHit]:
+        """T24-AR: 本文 FTS5 (``body_fts``, trigram) を検索する。
+
+        Word / Excel / PowerPoint / PDF / Markdown / TXT 等の本文に対する
+        部分一致検索。日本語は 3-gram で index 済のため「先端点制御」のような
+        熟語にもヒットする。
+
+        Args:
+            query: 検索語 (1〜2 文字でも動くが trigram 特性上ヒット数が膨大に
+                なるため、ハンドラ側で 2 文字未満を弾くことを推奨)。
+            limit: 上限件数 (既定 30)。
+            visible_file_ids: ACL 可視 file_id (None なら全件可視)。
+
+        Returns:
+            ``BodyHit`` のリスト。modified_at 降順 (新しい順)。
+        """
+        if not query:
+            return []
+        if limit <= 0:
+            return []
+        if visible_file_ids is not None and not visible_file_ids:
+            return []
+
+        gw = self._gateway()
+        rows = gw.search_files_by_body(
+            query, limit=limit, visible_file_ids=visible_file_ids
+        )
+        hits: list[BodyHit] = []
+        for row in rows:
+            hits.append(
+                BodyHit(
+                    file_id=row.file_id,
+                    source_path=row.source_path,
+                    file_name=row.file_name,
+                    folder_label=row.folder_label,
+                    snippet=row.snippet,
+                    modified_at=row.modified_at,
+                )
+            )
+        return hits
+
+
 def search_service_from_db_path(
     db_path: str | Path | None = None,
 ) -> SearchService:
@@ -406,6 +479,7 @@ def search_service_from_engine(
 __all__ = [
     "FEATURE_COUNT_WARN_THRESHOLD",
     "PER_FEATURE_FILE_LIMIT",
+    "BodyHit",
     "FeatureHit",
     "FileHit",
     "SearchService",

@@ -26,8 +26,24 @@ from feature_locator.domain.ports.converter import (
 logger = logging.getLogger(__name__)
 
 #: markitdown が公式にサポートする拡張子のうち、本プロジェクトで利用するもの。
+#:
+#: T24-AP: マクロ有効形式 (.docm/.xlsm/.pptm) と .rtf を追加。
+#: markitdown 内部では .docx 系と同じパスを通るため概ね動作するが、
+#: 変換失敗時は ConversionResult(EXTRACTION_FAILED) で安全に skip される。
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
-    {".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".pdf"}
+    {
+        ".xlsx",
+        ".xlsm",
+        ".xls",
+        ".docx",
+        ".docm",
+        ".doc",
+        ".rtf",
+        ".pptx",
+        ".pptm",
+        ".ppt",
+        ".pdf",
+    }
 )
 
 

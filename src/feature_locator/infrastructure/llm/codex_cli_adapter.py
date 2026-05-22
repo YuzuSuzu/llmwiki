@@ -93,14 +93,21 @@ def _build_prompt(request: LlmRequest) -> str:
         「承知しました」型の確認応答だけで終わる傾向がある。
         本実装では役割説明を最小化し、質問を冒頭に置き、検索結果を後置、
         最後に ``回答:`` で締めて codex に「ここに答えを書け」と伝える。
+
+    T24-AT:
+        ``type=body`` (本文 FTS5 ヒット) は最も信頼できる根拠なので、
+        feature / file より上位に表示する。snippet をそのまま codex に
+        渡すことで「ファイル名は『切削』だが中身に『先端点制御』が
+        含まれる」ケースに正しく回答できるようにする。
     """
     lines: list[str] = [
         # 質問を冒頭に置くことで「これは質問への即答タスク」と認識させる。
         f"次の質問に日本語で簡潔に答えてください: {request.question.strip()}",
         "",
-        "回答にあたって以下の検索結果 (主にファイルタイトル) を主根拠としてください。",
-        "タイトルから内容が推測できる場合は一般知識で補って構いません",
-        "(その場合は「~と推測されます」と明示)。",
+        "回答にあたって以下の検索結果を主根拠としてください。",
+        "本文抜粋がある場合は最優先で根拠としてください (=実際の文書内容)。",
+        "本文抜粋から内容が読み取れない場合のみ、タイトルやフォルダ名から推測してください。",
+        "推測の場合は「~と推測されます」と明示。",
         "前置き (承知しました / 作業します 等) は不要。本文のみ返してください。",
         "",
         "# 検索結果",
@@ -109,15 +116,49 @@ def _build_prompt(request: LlmRequest) -> str:
     if not request.structured_results:
         lines.append("(該当なし)")
     else:
-        # 上位 N 件のみ。多すぎる結果を送ると prompt が巨大化する。
-        # T24-AH: dict の ``type`` (feature / file) で表示形式を切替。
-        for idx, result in enumerate(
-            request.structured_results[:MAX_STRUCTURED_RESULTS_IN_PROMPT], start=1
-        ):
+        # type 別にバケット分けし「本文 → ファイル → 機能」の順で表示する。
+        # 本文 hit は最も信頼できる根拠 (実際の文書内容そのもの) なので
+        # 上位に出す。
+        body_results: list[dict[str, object]] = []
+        file_results: list[dict[str, object]] = []
+        feature_results: list[dict[str, object]] = []
+        for result in request.structured_results:
             rtype = result.get("type", "feature")
-            if rtype == "file":
-                # ファイル/フォルダ由来 (search_files)。
-                # タイトル相当として file_name を、所在として folder_label を提示。
+            if rtype == "body":
+                body_results.append(result)
+            elif rtype == "file":
+                file_results.append(result)
+            else:
+                feature_results.append(result)
+
+        # 全体で上位 N 件を超えないよう、本文 hit を優先的に確保する。
+        remaining = MAX_STRUCTURED_RESULTS_IN_PROMPT
+        idx = 1
+
+        # --- 本文抜粋セクション (最重要) ---
+        if body_results and remaining > 0:
+            lines.append("")
+            lines.append("## 本文抜粋 (最重要根拠)")
+            for result in body_results[:remaining]:
+                name = result.get("file_name", "(no name)")
+                folder = result.get("folder_label") or "(no folder)"
+                snippet = str(result.get("snippet", "")).strip()
+                # snippet は改行を含む可能性があるので 1 行に丸めず、
+                # インデント付きで複数行表示する。
+                lines.append(f"{idx}. [本文] {name} (フォルダ={folder})")
+                # snippet を最大 4 行に制限して codex prompt 肥大化を防ぐ。
+                for snip_line in snippet.splitlines()[:4]:
+                    lines.append(f"    {snip_line}")
+                idx += 1
+                remaining -= 1
+                if remaining <= 0:
+                    break
+
+        # --- ファイルセクション ---
+        if file_results and remaining > 0:
+            lines.append("")
+            lines.append("## ファイル / フォルダ名ヒット")
+            for result in file_results[:remaining]:
                 name = result.get("file_name", "(no name)")
                 folder = result.get("folder_label") or "(no folder)"
                 match_in = result.get("match_in", "")
@@ -125,8 +166,16 @@ def _build_prompt(request: LlmRequest) -> str:
                     f"{idx}. [ファイル] {name} "
                     f"(フォルダ={folder}, ヒット箇所={match_in})"
                 )
-            else:
-                # 既存 feature 由来 (機能名検索)。
+                idx += 1
+                remaining -= 1
+                if remaining <= 0:
+                    break
+
+        # --- 機能セクション ---
+        if feature_results and remaining > 0:
+            lines.append("")
+            lines.append("## 機能 (features) ヒット")
+            for result in feature_results[:remaining]:
                 name = result.get("canonical_name", "(no name)")
                 score = result.get("score", "")
                 file_count = result.get("file_count", "")
@@ -134,6 +183,10 @@ def _build_prompt(request: LlmRequest) -> str:
                     f"{idx}. [機能] {name} "
                     f"(score={score}, file_count={file_count})"
                 )
+                idx += 1
+                remaining -= 1
+                if remaining <= 0:
+                    break
 
     lines.extend(
         [

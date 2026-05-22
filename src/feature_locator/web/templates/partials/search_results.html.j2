@@ -9,7 +9,7 @@
 <div class="flex items-center justify-between mb-4">
   <h2 class="font-headline-md text-headline-md text-on-surface">
     {% if query %}
-      機能ヒット {{ total }} 件{% if file_hits %} / ファイル・フォルダヒット {{ file_hits|length }} 件{% endif %}
+      機能 {{ total }} 件{% if file_hits %} / ファイル {{ file_hits|length }} 件{% endif %}{% if body_hits %} / 本文 {{ body_hits|length }} 件{% endif %}
     {% else %}
       検索キーワードを入力してください
     {% endif %}
@@ -64,11 +64,48 @@
 </section>
 {% endif %}
 
-{# 機能もファイルも 0 件 #}
-{% if not hits and not file_hits %}
+{#-
+  T24-AS: 本文 (Word/Excel/PowerPoint/Markdown/TXT 等) ヒット。
+  ``snippet`` は FTS5 ``snippet()`` 関数の出力で ``<mark>クエリ</mark>`` を含む。
+  Jinja2 のデフォルト autoescape を切るため ``| safe`` を付ける。
+  本文は markitdown 由来の Markdown 文字列なので、改行・記号がそのまま出る。
+-#}
+{% if body_hits %}
+<section aria-labelledby="hits-body-heading" class="mb-6">
+  <h3 id="hits-body-heading" class="font-label-caps text-label-caps text-on-surface-variant uppercase mb-2">本文ヒット (中身検索)</h3>
+  <ul class="space-y-3 list-none p-0 m-0">
+    {% for bh in body_hits %}
+    <li class="border border-outline-variant rounded p-3 bg-surface-card">
+      <div class="flex items-start gap-2 mb-2">
+        <span class="text-body-sm text-on-surface-variant shrink-0 inline-block px-2 py-0.5 rounded bg-primary-container text-on-primary-container border border-outline-variant">
+          本文
+        </span>
+        <div class="flex-1 min-w-0">
+          <div class="text-body-default text-on-surface font-semibold truncate">{{ bh.file_name }}</div>
+          {% if bh.folder_label %}
+          <div class="text-body-sm text-on-surface-variant truncate">フォルダ: {{ bh.folder_label }}</div>
+          {% endif %}
+          <div class="text-body-sm text-outline font-monospace-path break-all">{{ bh.source_path }}</div>
+        </div>
+      </div>
+      <div class="text-body-sm text-on-surface bg-surface-container-lowest rounded p-2 leading-relaxed whitespace-pre-wrap break-words">
+        {{ bh.snippet | safe }}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{# 機能もファイルも本文も 0 件 #}
+{% if not hits and not file_hits and not body_hits %}
   {% if query %}
   <p class="text-body-default text-on-surface-variant">
-    該当する機能・ファイル・フォルダが見つかりませんでした。別のキーワードをお試しください。
+    該当する機能・ファイル・フォルダ・本文が見つかりませんでした。別のキーワードをお試しください。
+    <br>
+    <span class="text-body-sm text-outline">
+      ヒント: 本文検索は 3 文字以上のキーワードに対応します。Office ファイル (Word/Excel/PowerPoint) を取り込み中の場合は、scan 完了までお待ちください。
+    </span>
   </p>
   {% else %}
   <p class="text-body-default text-on-surface-variant">

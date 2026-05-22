@@ -315,6 +315,7 @@ async def search_page(
 
     hits: list[dict[str, Any]] = []
     file_hits: list[dict[str, Any]] = []
+    body_hits: list[dict[str, Any]] = []
     total = 0
     error_message: str | None = None
     if q.strip():
@@ -360,6 +361,28 @@ async def search_page(
         except (LookupError, ValueError) as exc:
             logger.warning("search_files failed: %s", exc)
 
+        # T24-AS: 本文 FTS5 (body_fts trigram) で Office / Markdown / TXT 等の
+        # **中身** にもヒットさせる。trigram の特性上、query が 2 文字以下だと
+        # ヒット数が爆発するため 3 文字以上のみ受け付ける。
+        if len(q.strip()) >= 3:
+            try:
+                raw_body_hits = search_service.search_bodies(
+                    q, limit=30, visible_file_ids=visible
+                )
+                body_hits = [
+                    {
+                        "file_id": int(bh.file_id),
+                        "source_path": bh.source_path,
+                        "file_name": bh.file_name,
+                        "folder_label": bh.folder_label,
+                        "snippet": bh.snippet,
+                        "modified_at": bh.modified_at,
+                    }
+                    for bh in raw_body_hits
+                ]
+            except (LookupError, ValueError) as exc:
+                logger.warning("search_bodies failed: %s", exc)
+
     context = _base_context(
         request,
         page_title="検索結果",
@@ -367,6 +390,7 @@ async def search_page(
             "query": q,
             "hits": hits,
             "file_hits": file_hits,
+            "body_hits": body_hits,
             "total": total,
             "error_message": error_message,
             "active_nav": "search",

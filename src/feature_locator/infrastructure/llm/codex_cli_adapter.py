@@ -302,6 +302,23 @@ class CodexCliAdapter(LlmAdapter):
         # この設定下では codex は「prompt に書かれた検索結果 + LLM 内部
         # 知識」のみで回答する。OpenAI への prompt 送信は依然発生するが、
         # そこから先の二次的な外部検索は遮断される。
+        #
+        # T24-AX: 「100% に近づけるための追加対策 A」をユーザ承認のもと適用。
+        # CodexCliAdapter が起動する subprocess **にのみ** 効くフラグ群で、
+        # ユーザが PowerShell から直接 ``codex`` を叩く時は一切影響しない
+        # (= 通常通りシェル実行 / MCP / プラグインが使える)。
+        # 以下を追加で disable:
+        #   * shell_tool — モデル提案で ``curl`` / ``Invoke-WebRequest`` 等
+        #     任意 shell コマンドを実行する経路を封鎖。``--sandbox read-only``
+        #     と二重防御。
+        #   * plugins — codex プラグインを経由した外部 API 呼び出しを封鎖。
+        #   * tool_search / tool_suggest / tool_call_mcp_elicitation —
+        #     モデルが外部ツールを動的に検索/提案/呼び出す経路を封鎖。
+        # Q&A 用途ではこれらの機能は不要なので機能縮退の影響は無い。
+        # NOTE: ``mcp_apps`` は ``codex features list`` には現れるが
+        #       ``--disable`` では Unknown feature flag となるため対象外。
+        #       MCP 経路自体は ``plugins`` と ``tool_call_mcp_elicitation``
+        #       の disable でほぼ抑止できる。
         cmd: list[str] = [
             self._codex_path,
             "exec",
@@ -311,6 +328,7 @@ class CodexCliAdapter(LlmAdapter):
             "--ephemeral",
             "--sandbox",
             "read-only",
+            # T24-AW: web/browser/computer 系
             "--disable",
             "browser_use",
             "--disable",
@@ -325,6 +343,17 @@ class CodexCliAdapter(LlmAdapter):
             "web_search_cached",
             "--disable",
             "web_search_request",
+            # T24-AX: shell / plugin / tool-dispatch 系
+            "--disable",
+            "shell_tool",
+            "--disable",
+            "plugins",
+            "--disable",
+            "tool_search",
+            "--disable",
+            "tool_suggest",
+            "--disable",
+            "tool_call_mcp_elicitation",
             "--output-last-message",
             "-",
         ]

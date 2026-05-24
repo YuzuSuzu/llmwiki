@@ -379,18 +379,22 @@ class CodexCliAdapter(LlmAdapter):
             # では Feature Locator プロジェクトの AGENTS.md は無関係なので、
             # 空の一時ディレクトリで codex を実行することで context 汚染を
             # 防ぐ。``TemporaryDirectory`` は with スコープを抜けると自動削除。
-            # ``capture_output=True`` で stdout/stderr を取得。
-            # ``text=True`` で str として扱う (UTF-8 既定)。
+            #
+            # T24-BG (TR-INC-24): subprocess.run を run_with_crash_detection に置換。
+            # Windows クラッシュコード (0xC0000005 等) / POSIX signal / TimeoutExpired /
+            # OSError を検知して PROCESS_CRASH incident を自動 emit する。
+            # 既存の TimeoutError raise / RuntimeError raise の挙動は維持。
+            from feature_locator.observability import run_with_crash_detection
             with tempfile.TemporaryDirectory(prefix="fl_codex_qa_") as isolated_cwd:
-                completed = subprocess.run(
+                completed = run_with_crash_detection(
                     cmd,
+                    source="infrastructure.llm.codex_cli_adapter.generate",
+                    timeout=clamped_timeout,
                     capture_output=True,
                     text=True,
-                    timeout=clamped_timeout,
-                    check=False,
                     encoding="utf-8",
-                    errors="replace",
                     cwd=isolated_cwd,
+                    check=False,
                 )
         except subprocess.TimeoutExpired as exc:
             elapsed = time.monotonic() - started
@@ -402,6 +406,7 @@ class CodexCliAdapter(LlmAdapter):
                     "limit_sec": clamped_timeout,
                 },
             )
+            # PROCESS_CRASH incident は run_with_crash_detection が emit 済
             raise TimeoutError(
                 f"codex exec timed out after {clamped_timeout}s"
             ) from exc

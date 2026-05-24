@@ -512,6 +512,75 @@ def test_verify_chain_passes_on_clean_file(logger: IncidentLogger) -> None:
     assert result["checked"] == 5
 
 
+def test_tampering_attempts_counter_increments_on_downgrade(
+    logger: IncidentLogger,
+) -> None:
+    """TR-INC-18: severity 降格試行を tampering_attempts でカウントする。"""
+    # 1 回目: HIGH で emit
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        dedupe_key="poisoning_test",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    assert records[0].get("tampering_attempts", 0) == 0
+
+    # 2 回目: LOW で emit (降格試行) → 無視されつつ tampering_attempts++
+    logger.emit(
+        severity=Severity.LOW,
+        category=Category.TEST,
+        title="t",
+        dedupe_key="poisoning_test",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    # 1 件のみ (集約) で severity は high のまま
+    high_record = [r for r in records if r["dedupe_key"] == "poisoning_test"][0]
+    assert high_record["severity"] == "high", "降格は無視される"
+    assert high_record["tampering_attempts"] == 1
+
+
+def test_tampering_suspect_incident_emitted_after_3_downgrades(
+    logger: IncidentLogger,
+) -> None:
+    """TR-INC-18: 降格 3 回で別 incident INCIDENT_TAMPERING_SUSPECT が emit される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        dedupe_key="poison_3x",
+        source="test",
+    )
+    # 3 回降格
+    for _ in range(3):
+        logger.emit(
+            severity=Severity.LOW,
+            category=Category.TEST,
+            title="t",
+            dedupe_key="poison_3x",
+            source="test",
+        )
+
+    records = _read_records(logger.log_path)
+    categories = [r["category"] for r in records]
+    assert "incident_tampering_suspect" in categories, (
+        "3 回以上の降格で tampering_suspect が emit されるべき"
+    )
+
+    # tampering 警告レコードに元 fingerprint 等の手がかりが含まれる
+    suspect = [r for r in records if r["category"] == "incident_tampering_suspect"][0]
+    assert suspect["severity"] == "high"
+    assert suspect["detail"]["tampering_attempts"] >= 3
+
+
+def test_disk_low_category_exists() -> None:
+    """T24-BG: DISK_LOW / INCIDENT_TAMPERING_SUSPECT が Category enum に含まれる。"""
+    assert Category.DISK_LOW.value == "disk_low"
+    assert Category.INCIDENT_TAMPERING_SUSPECT.value == "incident_tampering_suspect"
+
+
 def test_sanitize_string_handles_combined_threats() -> None:
     """全種類の機密情報が混在した文字列を一度にサニタイズできる。"""
     raw = (

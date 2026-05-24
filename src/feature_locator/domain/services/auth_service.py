@@ -483,25 +483,31 @@ class AuthenticationService:
             )
             # T24-BD (TR-INC-6): lockout 発火を HIGH incident emit
             # 同一 user_id で繰り返し発生する場合 (継続攻撃) は count++ で集約される。
-            # 集約キーは dedupe_key で user_id を含めることで、user 別に 1 行を保つ。
+            # T24-BG (TR-INC-17): dedupe_key の user_id を sha256[:8] でハッシュ化し、
+            # recon (どの user が lockout 中か攻撃者が読み取れる) を緩和する。
             try:
+                import hashlib
+
                 from feature_locator.observability import (
                     Category,
                     Severity,
                     emit_incident,
                 )
+                user_id_hash = hashlib.sha256(
+                    str(user.user_id).encode("utf-8")
+                ).hexdigest()[:8]
                 emit_incident(
                     severity=Severity.HIGH,
                     category=Category.AUTH_LOCKOUT,
                     title="認証失敗が閾値を超え、ユーザがロックアウトされた",
                     detail={
-                        "user_id": user.user_id,
+                        "user_id": user.user_id,  # detail 側はマスキング規約で hash 化される
                         "failed_attempts": new_count,
                         "lockout_until": until.isoformat(),
                         "threshold": self._lockout_threshold,
                     },
                     source="auth_service.lockout",
-                    dedupe_key=f"auth_lockout|user_id={user.user_id}",
+                    dedupe_key=f"auth_lockout|user_id_hash={user_id_hash}",
                     runbook="docs/admin/02_user_management.md",
                 )
             except Exception:

@@ -482,6 +482,19 @@ def daily(
             },
         })
 
+    # T24-BG (TR-INC-10): ディスク空き枯渇を検知し、必要に応じて incident emit。
+    # daily 自体は失敗扱いにせず (warning レベルで継続)、運用者通知のみ。
+    # 既存 daily スキーマとの互換性を保つため、phase_records への追加は閾値超過時のみ。
+    disk_check_result = _run_disk_low_postcheck(db_path, run_id=run_id, logger=logger)
+    if disk_check_result is not None and disk_check_result.get("level") != "ok":
+        phase_records.append({
+            "name": "disk_check",
+            "ok": True,  # 検知だけで daily 失敗にはしない
+            "elapsed_sec": disk_check_result.get("elapsed_sec", 0.0),
+            "result": disk_check_result,
+            "error": None,
+        })
+
     finished_at = datetime.now(UTC)
     elapsed_sec = round(time.perf_counter() - started_perf, 4)
 
@@ -506,6 +519,96 @@ def daily(
     )
     if not overall_ok:
         raise typer.Exit(code=1)
+
+
+def _run_disk_low_postcheck(
+    db_path: Path | None, *, run_id: str, logger: Any
+) -> dict[str, Any] | None:
+    """ディスク空きを判定し、閾値超過時に disk_low incident emit (T24-BG / TR-INC-10)。
+
+    閾値 (state/index.db が存在するドライブの free space):
+        - < 1 GB : CRITICAL (DB 書込が即座に失敗しうる)
+        - < 5 GB : HIGH (1-2 日で枯渇しうる)
+        - < 10 GB: MEDIUM (週次運用のキャパシティ計画レベル)
+        - >= 10 GB: emit しない
+
+    Returns:
+        ``{"free_gb": float, "total_gb": float, "used_pct": float, "level": str,
+          "elapsed_sec": float}`` または None (DB 不存在等)
+    """
+    import shutil
+    import time as _time
+
+    actual_path = db_path if db_path else Path("state/index.db")
+    if not actual_path.exists():
+        return None
+
+    start = _time.perf_counter()
+    try:
+        usage = shutil.disk_usage(str(actual_path.parent.resolve()))
+    except OSError:
+        logger.warning("daily disk_check failed", extra={"run_id": run_id})
+        return None
+    elapsed = round(_time.perf_counter() - start, 4)
+
+    free_gb = usage.free / (1024 ** 3)
+    total_gb = usage.total / (1024 ** 3)
+    used_pct = round((usage.total - usage.free) / usage.total * 100, 1)
+
+    # 閾値判定
+    if free_gb < 1.0:
+        level, severity_name = "critical", "CRITICAL"
+    elif free_gb < 5.0:
+        level, severity_name = "high", "HIGH"
+    elif free_gb < 10.0:
+        level, severity_name = "medium", "MEDIUM"
+    else:
+        level = "ok"
+        severity_name = None
+
+    payload = {
+        "free_gb": round(free_gb, 2),
+        "total_gb": round(total_gb, 2),
+        "used_pct": used_pct,
+        "level": level,
+        "elapsed_sec": elapsed,
+    }
+
+    if severity_name is None:
+        logger.info(
+            "daily disk_check ok",
+            extra={"run_id": run_id, "free_gb": round(free_gb, 2)},
+        )
+        return payload
+
+    # incident emit
+    try:
+        from feature_locator.observability import Category, Severity, emit_incident
+        emit_incident(
+            severity=Severity[severity_name],
+            category=Category.DISK_LOW,
+            title=f"ディスク空き枯渇: {free_gb:.2f} GB ({used_pct}% used)",
+            detail={
+                "run_id": run_id,
+                "drive": str(actual_path.parent.resolve()),
+                "free_gb": payload["free_gb"],
+                "total_gb": payload["total_gb"],
+                "used_pct": used_pct,
+            },
+            source="cli.daily.post_hook",
+            dedupe_key=f"disk_low|{actual_path.parent.resolve()}",
+            runbook="doc/runbooks/db_operations.md#38-t2-テーブル別サイズ計測-dbstat",
+        )
+    except Exception:
+        logger.exception(
+            "incident_emit_failed",
+            extra={"event": "incident.emit_failed", "trigger": "cli.daily.disk_check"},
+        )
+    logger.warning(
+        "daily disk_check threshold breached",
+        extra={"run_id": run_id, "level": level, "free_gb": round(free_gb, 2)},
+    )
+    return payload
 
 
 def _run_quick_check_postcheck(

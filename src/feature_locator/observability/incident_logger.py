@@ -126,6 +126,8 @@ class Category(str, Enum):
     DISK_LOW = "disk_low"
     CONFIG_INVALID = "config_invalid"
     PROCESS_CRASH = "process_crash"
+    # Security / Self-monitoring
+    INCIDENT_TAMPERING_SUSPECT = "incident_tampering_suspect"
     # Misc
     TEST = "test"
 
@@ -408,6 +410,8 @@ class IncidentLogger:
             else:
                 file_lock_ctx = _NullContext()
 
+            tampering_threshold_breached = False
+            tampering_record_snapshot: dict[str, Any] | None = None
             with _WRITE_LOCK:  # スレッド内排他
                 with file_lock_ctx:  # プロセス間排他
                     existing = _load_incidents(self.log_path)
@@ -425,6 +429,24 @@ class IncidentLogger:
                         now_iso=now_iso,
                         dedupe_key=dedupe_key,
                     )
+                    # T24-BG (TR-INC-18): tampering_attempts が閾値超なら別 incident
+                    # の emit を後段でスケジュールする (再帰防止のため lock 外で行う)
+                    for rec in updated:
+                        if rec["fingerprint"] == fingerprint:
+                            tampering_attempts = int(rec.get("tampering_attempts", 0))
+                            if tampering_attempts >= 3 and not rec.get(
+                                "tampering_warned", False
+                            ):
+                                tampering_threshold_breached = True
+                                tampering_record_snapshot = {
+                                    "fingerprint": fingerprint,
+                                    "tampering_attempts": tampering_attempts,
+                                    "current_severity": rec.get("severity"),
+                                    "attempted_severity": severity.value,
+                                    "current_category": rec.get("category"),
+                                }
+                                rec["tampering_warned"] = True
+                            break
                     _atomic_write(self.log_path, updated)
         except Timeout:
             # クロスプロセスロック取得失敗 (M3): フォールバック logger に記録し、
@@ -441,6 +463,26 @@ class IncidentLogger:
                 },
             )
             raise
+
+        # T24-BG (TR-INC-18): tampering 閾値超のとき別 incident を emit。
+        # lock の外で行うことで再帰的 lock 取得を避ける。
+        if tampering_threshold_breached and tampering_record_snapshot is not None:
+            try:
+                # 自己再帰: 同 logger インスタンス経由で別 fingerprint の incident を追加
+                self.emit(
+                    severity=Severity.HIGH,
+                    category=Category.INCIDENT_TAMPERING_SUSPECT,
+                    title="incident severity 降格試行を検知 (poisoning 攻撃の疑い)",
+                    detail=tampering_record_snapshot,
+                    source="observability.incident_logger.poisoning_detector",
+                    dedupe_key=f"tampering_suspect|{tampering_record_snapshot['fingerprint']}",
+                    runbook="doc/runbooks/incident_logging.md#2.5-改竄検知-hash-chain",
+                )
+            except Exception:
+                _FALLBACK_LOGGER.exception(
+                    "tampering_suspect_emit_failed",
+                    extra={"event": "incident.tampering_suspect.failed"},
+                )
 
         # 返り値は呼び出し側のテストや audit ログ連携用
         for record in updated:
@@ -544,9 +586,19 @@ def _upsert(
             # 既存 incident: count++ と last_seen 更新のみ
             record["count"] = int(record.get("count", 1)) + 1
             record["last_seen"] = now_iso
-            # severity が悪化した場合のみ上書き (low → high の昇格を許す)
-            if _severity_rank(severity) > _severity_rank(record.get("severity", "info")):
+            existing_severity = record.get("severity", "info")
+            new_rank = _severity_rank(severity)
+            existing_rank = _severity_rank(existing_severity)
+            if new_rank > existing_rank:
+                # severity 昇格 (low → high) は反映
                 record["severity"] = severity
+            elif new_rank < existing_rank:
+                # T24-BG (TR-INC-18): severity 降格試行は poisoning 攻撃の疑い。
+                # 降格は無視 (既存 severity を保持) しつつ tampering_attempts を加算。
+                # 3 回以上で別 incident INCIDENT_TAMPERING_SUSPECT を後段で emit する。
+                record["tampering_attempts"] = (
+                    int(record.get("tampering_attempts", 0)) + 1
+                )
             # detail と title は最新を保持 (継続中の最新情報を見たいユースケース)
             record["detail"] = detail
             record["title"] = title

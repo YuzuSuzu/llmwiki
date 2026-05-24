@@ -210,4 +210,44 @@ class ScannerService:
         report.unchanged = len(diff.unchanged)
         report.errors = list(diff.errors)
         logger.info("scan: done", extra={"run_id": run_id, "report": report.summary()})
+
+        # T24-BE (TR-INC-5): 異常検知を application service 層で行う (CLI から移動)。
+        # Hexagonal Architecture / SRP: presentation 層は service を呼ぶだけ。
+        _emit_scan_incident_if_needed(report, run_id=run_id)
         return report
+
+
+def _emit_scan_incident_if_needed(report: "ScanReport", *, run_id: str) -> None:
+    """scan の errors が閾値超なら incident emit する (T24-BE)。
+
+    閾値:
+        - 10 件未満: emit しない (通常の単発エラー)
+        - 10-99 件: MEDIUM
+        - 100 件以上: HIGH
+    """
+    error_count = len(report.errors)
+    if error_count < 10:
+        return
+    try:
+        from feature_locator.observability import Category, Severity, emit_incident
+        emit_incident(
+            severity=Severity.HIGH if error_count >= 100 else Severity.MEDIUM,
+            category=Category.SCAN_ERROR,
+            title=f"scan で {error_count} 件のエラー発生",
+            detail={
+                "run_id": run_id,
+                "error_count": error_count,
+                "added": report.added,
+                "modified": report.modified,
+                "deleted": report.deleted,
+                "roots_scanned": report.roots_scanned,
+                "first_errors": [str(e) for e in report.errors[:5]],
+            },
+            source="application.scanner_service",
+            runbook="doc/runbooks/target_roots_change.md#61-典型エラー",
+        )
+    except Exception:
+        logger.exception(
+            "incident_emit_failed",
+            extra={"event": "incident.emit_failed", "trigger": "scanner_service"},
+        )

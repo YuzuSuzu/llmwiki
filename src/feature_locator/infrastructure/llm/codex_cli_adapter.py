@@ -435,9 +435,22 @@ class CodexCliAdapter(LlmAdapter):
             raise RuntimeError("codex exec returned empty stdout")
 
         # T24-BD (TR-INC-7): 応答内に URL / 画像 / 外部参照が混入していたら incident emit。
-        # external_access_policy.md F2 / F10 で要求される zero-click exfil 対策。
-        # codex に --disable web_search 系を渡しているが、念のため出力側でも検知する。
-        _detect_external_access_in_response(answer, elapsed_ms=elapsed_ms)
+        # T24-BE (TR-INC-16): 検知時は応答自体を **遮断** し、ユーザに原文を見せない。
+        # external_access_policy.md F2 / F10 (zero-click exfil 対策) と integration。
+        # 原文は logger.warning に閉じ込め、フォレンジック用に保全する。
+        sanitized = _detect_external_access_in_response(answer, elapsed_ms=elapsed_ms)
+        if sanitized is not None:
+            # 原文をフォレンジック用に保全 (構造化ログ経由、機密マスキング適用済)
+            logger.warning(
+                "codex_cli external_access_blocked",
+                extra={
+                    "event": "llm.codex_cli.external_access_blocked",
+                    "elapsed_ms": elapsed_ms,
+                    "answer_preview": answer[:200],  # 先頭 200 字のみ
+                    "answer_len": len(answer),
+                },
+            )
+            answer = sanitized
 
         logger.info(
             "codex_cli generate done",
@@ -459,30 +472,50 @@ _URL_PATTERN = __import__("re").compile(r"https?://[^\s\)\]'\"<>]+", __import__(
 _MARKDOWN_IMG_PATTERN = __import__("re").compile(r"!\[[^\]]*\]\(([^)]+)\)")
 
 
+#: 遮断時に呼出元へ返す固定文字列 (テンプレート)。
+#: ``{incident_id}`` は incident emit 後に置換される。
+_BLOCKED_RESPONSE_TEMPLATE: str = (
+    "[Feature Locator] 外部アクセスを検出したため応答を遮断しました。"
+    "管理者にお問い合わせください (incident_id={incident_id})。"
+)
+_BLOCKED_RESPONSE_FALLBACK: str = (
+    "[Feature Locator] 外部アクセスを検出したため応答を遮断しました。"
+    "管理者にお問い合わせください。"
+)
+
+
 def _detect_external_access_in_response(
     answer: str, *, elapsed_ms: int
-) -> None:
-    """codex の応答テキストから URL / Markdown image を検出し、incident emit する。
+) -> str | None:
+    """codex の応答テキストから URL / Markdown image を検出し、検知時に応答を遮断する。
 
-    検出は **post-check** であり、応答自体はそのまま呼出元に返す (フィルタリング
-    は呼出側 ``LlmGuardrail`` の責務、本関数は **検知 + 通知のみ**)。zero-click
-    exfil 対策の二段目: codex CLI フラグ (--disable) が万一バイパスされた場合に
-    も気付ける仕組み (defense in depth)。
+    T24-BD (TR-INC-7) で実装した検知に加え、T24-BE (TR-INC-16) で **応答遮断** を
+    追加した。zero-click exfil 対策の最終防衛線:
+
+    1. codex CLI フラグ (--disable web_search 系) で禁止
+    2. prompt で「外部 URL を出すな」と指示
+    3. 出力 post-check で URL/img 検出 → incident emit
+    4. **本関数の返り値で応答自体を遮断** (← TR-INC-16 追加)
 
     Args:
         answer: codex の応答テキスト
         elapsed_ms: 呼出経過時間 (incident detail 用)
+
+    Returns:
+        遮断時は ``[Feature Locator] 外部アクセスを検出したため...`` の固定文字列。
+        検知なしなら ``None`` (呼出側は原文をそのまま使う)。
     """
     urls = _URL_PATTERN.findall(answer)
     imgs = _MARKDOWN_IMG_PATTERN.findall(answer)
-    # 社内ドメイン allowlist は呼出側 guardrail の責務。本検知は外部 URL 候補
-    # を全て incident に上げ、運用者がフィルタ強化判断できるようにする。
+    # 社内ドメイン allowlist は将来 TR-INC-12 で実装。現状は外部 URL 候補を
+    # 全て遮断対象とする safer default。
     if not urls and not imgs:
-        return
+        return None
 
+    incident_id: str | None = None
     try:
         from feature_locator.observability import Category, Severity, emit_incident
-        emit_incident(
+        record = emit_incident(
             severity=Severity.HIGH,
             category=Category.EXTERNAL_ACCESS_DETECTED,
             title=(
@@ -499,9 +532,17 @@ def _detect_external_access_in_response(
             source="codex_cli_adapter.post_check",
             runbook="doc/architecture/external_access_policy.md",
         )
+        incident_id = record.get("incident_id") if isinstance(record, dict) else None
     except Exception:
-        # incident emit 失敗で codex 応答自体は壊さない (best-effort)
-        logger.exception("incident emit failed for external_access_detected")
+        # incident emit 失敗でも遮断は実行する (defense in depth、安全側 default)
+        logger.exception("incident_emit_failed", extra={
+            "event": "incident.emit_failed",
+            "trigger": "codex_cli_adapter.post_check",
+        })
+
+    if incident_id:
+        return _BLOCKED_RESPONSE_TEMPLATE.format(incident_id=incident_id)
+    return _BLOCKED_RESPONSE_FALLBACK
 
 
 __all__ = [

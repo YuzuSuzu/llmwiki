@@ -119,7 +119,35 @@ class AuditService:
         Returns:
             ``ChainVerificationResult``。
         """
-        return verify_chain(self._gw, from_audit_id=from_audit_id)
+        result = verify_chain(self._gw, from_audit_id=from_audit_id)
+
+        # T24-BE (TR-INC-5): chain 切断は CRITICAL incident (CLI から移動)。
+        if not result.ok:
+            try:
+                from feature_locator.observability import (
+                    Category,
+                    Severity,
+                    emit_incident,
+                )
+                emit_incident(
+                    severity=Severity.CRITICAL,
+                    category=Category.AUDIT_CHAIN_BROKEN,
+                    title="audit_log hash chain 整合性違反",
+                    detail={
+                        "checked_rows": result.checked_rows,
+                        "first_broken_audit_id": result.first_broken_audit_id,
+                        "error_message": result.error_message,
+                    },
+                    source="application.audit_service.verify_integrity",
+                    runbook="doc/runbooks/db_operations.md#uc6-t1-audit_log-の-hash-chain-検証",
+                )
+            except Exception:
+                import logging as _log
+                _log.getLogger(__name__).exception(
+                    "incident_emit_failed",
+                    extra={"event": "incident.emit_failed", "trigger": "audit_service.verify_integrity"},
+                )
+        return result
 
     def sync_anchor(self) -> AnchorSyncReport:
         """最新 row_hash を anchor に同期する (ADR-013)。"""

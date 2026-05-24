@@ -322,6 +322,28 @@ class AclSyncService:
                     drift_detected=True,
                 )
         logger.info("drift detection done", extra={"drift_count": len(drift)})
+
+        # T24-BE (TR-INC-5): drift 検知を application service 層で incident emit (CLI から移動)。
+        if drift:
+            try:
+                from feature_locator.observability import Category, Severity, emit_incident
+                emit_incident(
+                    severity=Severity.MEDIUM if len(drift) < 10 else Severity.HIGH,
+                    category=Category.ACL_DRIFT,
+                    title=f"NTFS ACL drift {len(drift)} 件検知",
+                    detail={
+                        "drifted_count": len(drift),
+                        "sample_paths": drift[:5],
+                    },
+                    source="application.acl_service.AclSyncService.detect_drift",
+                    runbook="doc/runbooks/acl_sync.md#44-drift-ntfs-との乖離-検知",
+                )
+            except Exception:
+                logger.exception(
+                    "incident_emit_failed",
+                    extra={"event": "incident.emit_failed", "trigger": "acl_service.detect_drift"},
+                )
+
         return drift
 
 

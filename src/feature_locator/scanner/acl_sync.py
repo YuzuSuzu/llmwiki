@@ -132,6 +132,30 @@ def scan_with_acl(
     runner = AclSyncRunner(services)
     sync_report = runner.run_full_sync()
 
+    # T24-BE (TR-INC-5): acl-sync errors を application service 層で incident emit (CLI から移動)。
+    error_count = len(sync_report.errors)
+    if error_count > 0:
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.HIGH if error_count >= 5 else Severity.MEDIUM,
+                category=Category.ACL_SYNC_ERROR,
+                title=f"acl-sync で {error_count} 件のエラー発生",
+                detail={
+                    "error_count": error_count,
+                    "files_synced": sync_report.files_synced,
+                    "ace_inserted": sync_report.ace_inserted,
+                    "first_errors": [str(e) for e in sync_report.errors[:5]],
+                },
+                source="scanner.acl_sync.scan_with_acl",
+                runbook="doc/runbooks/acl_sync.md#63-acl-sync-実行時の典型エラー",
+            )
+        except Exception:
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "acl_sync.scan_with_acl"},
+            )
+
     return AclScanResult(
         scan_added=scan_report.added,
         scan_modified=scan_report.modified,

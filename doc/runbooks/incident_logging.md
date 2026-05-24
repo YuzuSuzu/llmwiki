@@ -464,26 +464,32 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 | TR-INC-6 | 認証 lockout の incident 化 | ✅ `auth_service._handle_failed_attempt` で lockout 発火時に HIGH emit。dedupe_key は user_id 単位 |
 | TR-INC-7 | codex 応答中の URL/img 検出 | ✅ `codex_cli_adapter._detect_external_access_in_response` で post-check。URL or Markdown img 発見時に HIGH emit (defense in depth、external_access_policy F2/F10 対応) |
 
+### 9.1.5 解消済 (T24-BE / BF で対応、2026-05-25)
+
+| ID | 課題 | 状態 |
+|----|------|------|
+| TR-INC-5 | application service 層への emit 移動 | ✅ T24-BE-b: ScannerService.run_once / scan_with_acl / AclSyncService.detect_drift / AuditService.verify_integrity に移動。CLI から検知ロジック削除 (Hexagonal Architecture / SRP) |
+| TR-INC-9 | rotation の cron / タスクスケジューラ登録自動化 | ✅ T24-BF-c: `scripts/register_rotate_task.ps1` 実装。SYSTEM 権限 / daily 00:05 既定 / `-Unregister` 解除可 / 冪等 |
+| TR-INC-15 | 大量レコード / 破損ファイル復旧 / 並列 emit の integration テスト | ✅ T24-BF-a: `tests/integration/observability/` 3 シナリオ追加 (subprocess × 4 並列 100 件 / 1,000 件 distinct + verify_chain / 不正行+truncate 復旧) |
+| TR-INC-16 | codex 外部アクセス検知時の応答遮断 | ✅ T24-BE-a: `_detect_external_access_in_response` が遮断文字列 (incident_id 埋め込み) を返す。原文は `logger.warning` で機密マスキング後に保全 |
+| TR-INC-20 | PROCESS_CRASH 検知 wrapper | ✅ T24-BF-b: `observability/process_runner.py` 新設。Windows クラッシュコード (0xC0000005 等)、POSIX signal、TimeoutExpired、OSError を分類し CRITICAL emit |
+
 ### 9.2 残存課題
 
 | ID | 課題 | 提案 | 優先度 |
 |----|------|------|--------|
-| TR-INC-5 | アプリケーション層 (Application Service) からの emit が CLI 直叩きになっている | Hexagonal Architecture に従い、application service 層に移動 (例: `AclSyncService.run_full_sync()` 内で emit)。現状は CLI presentation 層が detection ロジックを持つため SRP 違反。DR Round 1 S1 で Medium 寄り扱い | Medium |
 | TR-INC-8 | severity の SLO ベース自動判定が無い | `metrics` 層と連携し、SLO 閾値ベースで severity を動的決定。さらに count 急増による escalation (例: 1 時間で count=100 超なら severity 自動昇格) も TR-INC-8 で扱う | Low (将来) |
-| TR-INC-9 | `incident_rotate.py` の cron / タスクスケジューラ登録が未自動化 | `scripts/register_rotate_task.ps1` を実装し、`docs/admin/01_setup.md` Step に追加。daily 1 回 `--archive` 付き + 5 分間隔 purge-only の使い分けを明示 (C4) | Medium |
 | TR-INC-10 | `disk_low` (DISK_LOW) の検知ロジックが未実装 | `daily_post_hook` に `Get-PSDrive` 相当の空き判定を追加 (Windows なら `shutil.disk_usage`) | Medium |
 | TR-INC-12 | `external_access_detected` の URL 検知が false positive を起こす可能性 (社内 URL allowlist 未実装) | 社内ドメイン list を config で受け、allowlist に該当する URL は検知対象外にする (要 LlmGuardrail 統合) | Medium |
 | TR-INC-13 | `emit_incident` 呼出が `try/except` で囲まれていない箇所への CI 警告 | lint plugin or 簡易 grep で組み込み箇所を抽出し、`# noqa: INC001` 抑制機構を導入 (DR Round 1 S3) | Low |
 | TR-INC-14 | 性能: 全件 Read-Modify-Write は N=10,000 超で重い (DR Round 1 C1) | SQLite or in-memory state 層を導入し、JSONL は append-only + periodic flush に切替 | Low (将来) |
-| TR-INC-15 | 大量レコード / 破損ファイル復旧 / rotation 並走の integration テスト未追加 (DR Round 1 S5) | `tests/integration/observability/` 配下に 4 シナリオ追加 | Medium |
-| TR-INC-16 | codex 外部アクセス検知時の応答遮断 (DR Round 2 S-Sec-2) | `_detect_external_access_in_response` で検知時に応答を固定文字列に差し替え、原文は audit_log のみで参照可 | High |
 | TR-INC-17 | auth_lockout の dedupe_key に平文 user_id (DR Round 2 S-Sec-3) | dedupe_key を `_mask_value` でハッシュ化、または `auth_failure_burst` に集約 | Medium |
 | TR-INC-18 | 偽 incident 注入 (poisoning) 検知 (DR Round 2 S-Sec-4) | Upsert 時 severity 降格 + detail 上書きを検知し `INCIDENT_TAMPERING_SUSPECT` を別 incident として emit | Medium |
 | TR-INC-19 | schema_version 改竄対策 (DR Round 2 S-Sec-5) | schema_version をファイルヘッダ (sentinel) に分離、Upsert で上書き不可。M-Sec-4 chain 検証で改竄検出 | Low |
-| TR-INC-20 | PROCESS_CRASH 検知の wrapper (DR Round 2 C-Sec-1) | CLI wrapper で subprocess.run returncode != 0 + SIGSEGV (0xC0000005) を `PROCESS_CRASH` として emit | Medium |
 | TR-INC-21 | Replay 攻撃対策 (DR Round 2 C-Sec-2) | 別アプリに「90 日以内の incident_id 重複検知」キャッシュ義務化 | Low |
 | TR-INC-22 | filelock タイムアウト時のメモリ FIFO 退避 (DR Round 2 C-Sec-3) | タイムアウト時はメモリ FIFO (max 100) に退避、次回成功時にバルク flush、`dropped_count` を fallback log に含める | Low |
 | TR-INC-23 | rotation script の archive ACL 継承 (DR Round 2 C-Sec-4) | `shutil.copyfile` 後に `icacls /inheritance:r /grant operations:R SYSTEM:F` を実行、テストで ACL 検証 | Medium |
+| TR-INC-24 | `run_with_crash_detection` の codex_cli_adapter への組み込み | T24-BF-b で wrapper 自体は実装済。`codex_cli_adapter.generate()` の subprocess.run を本 wrapper に置換し、codex CLI クラッシュも PROCESS_CRASH として捕捉 | Medium |
 
 ### 9.3 DR Round 1 で解消済 (T24-BD v1.2、2026-05-25)
 
@@ -523,3 +529,4 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 | v1.1 | 2026-05-25 | T24-BD 追加組み込み: ▼TR-INC-1 `cli.daily` 末尾に `PRAGMA quick_check` post-hook + CRITICAL emit / ▼TR-INC-2 `scripts/incident_rotate.py` 実装 (resolved purge + 月別 archive) / ▼TR-INC-4 `Category` enum 化 (19 種定義、文字列も後方互換) / ▼TR-INC-6 `auth_service` で lockout 発火を HIGH emit / ▼TR-INC-7 `codex_cli_adapter` post-check で URL/img 検出時 HIGH emit。テスト 20 件全 pass (incident_logger 15 + incident_rotate 5)。残存: TR-INC-3 (filelock) / TR-INC-5 (app service 移動) / TR-INC-8〜12 |
 | v1.2 | 2026-05-25 | DR Round 1 (backend-architect) 反映 — 公開可能水準: ▼Must▼ TR-INC-3 (filelock) を Must 昇格 → 解消、クロスプロセス排他で並列 emit 安全性確保 / M2 schema_version フィールド必須化、別アプリの検査義務明文化 / M3 emit 失敗時の logger.exception フォールバック (全 5 箇所) + 24h 沈黙ヘルスチェック規約 ▼Should▼ §5.5 logger.error と emit_incident のデシジョンツリー / §5.6 fingerprint cardinality 判断基準 / S4 stale tmp 自動掃除 (`__post_init__`) ▼テスト▼ 並列 emit (threading × 20) で count=20 検証、schema_version / Category enum / 後方互換 str / stale tmp cleanup 追加。計 22 件全 pass。残存: TR-INC-5 / 8 / 9-15 |
 | v1.3 | 2026-05-25 | DR Round 2 (security-engineer) 反映 — 公開可能水準: ▼Must▼ M-Sec-1 値ベース機密検出 (SID/email/JWT/Bearer/API key prefix を全 string 値スキャン、`_sanitize_string_value` 統合関数) / M-Sec-2 §2.1.1 NTFS ACL ガイダンス (operations + SYSTEM 限定、icacls 設定例) / M-Sec-3 §6.1.1 送信前マスキング責務分離 (別アプリ側の通知本文既定スコープを title/severity/category/count/fingerprint/runbook に限定、detail は opt-in) / M-Sec-4 hash chain 改竄検知 (prev_hash + record_hash、verify_chain API) ▼Should▼ S-Sec-1 ANSI escape 除去 + 制御文字 `�` 置換 ▼テスト▼ 値ベース JWT/API key/email 検出、ANSI/制御文字、hash chain 改竄検知、verify_chain 5 件 emit 検証、複合脅威サニタイズ計 9 件追加。観測性合計 34 件全 pass。残存: S-Sec-2/3/4/5 / C-Sec-1〜4 (TR-INC-16〜20 として §9.2 に追加) |
+| v1.4 | 2026-05-25 | T24-BE/BF で 5 件解消: ▼T24-BE-a (TR-INC-16): codex 応答遮断、`_detect_external_access_in_response` が遮断文字列を返す ▼T24-BE-b (TR-INC-5): emit を application service 層へ移動 (ScannerService/scan_with_acl/AclSyncService/AuditService)、CLI 薄化 ▼T24-BF-a (TR-INC-15): integration テスト 3 シナリオ (subprocess × 4 並列 100 件 / 1,000 件 distinct + verify_chain / 不正行+truncate 復旧) ▼T24-BF-b (TR-INC-20): `observability/process_runner.py` PROCESS_CRASH wrapper (Windows クラッシュコード / POSIX signal / TimeoutExpired / OSError 分類、CRITICAL emit)、12 件 unit テスト追加 ▼T24-BF-c (TR-INC-9): `scripts/register_rotate_task.ps1` (SYSTEM 権限 daily 00:05、-Unregister 解除、冪等)。観測性 unit 46 件 + integration 3 件全 pass |

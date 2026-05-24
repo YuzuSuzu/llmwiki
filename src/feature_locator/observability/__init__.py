@@ -21,6 +21,7 @@ from feature_locator.observability.incident_logger import (
     get_default_logger,
     verify_chain,
 )
+from feature_locator.observability.process_runner import run_with_crash_detection
 
 __all__ = [
     "INCIDENT_SCHEMA_VERSION",
@@ -29,5 +30,6 @@ __all__ = [
     "Severity",
     "emit_incident",
     "get_default_logger",
+    "run_with_crash_detection",
     "verify_chain",
 ]

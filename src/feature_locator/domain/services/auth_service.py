@@ -481,3 +481,29 @@ class AuthenticationService:
                     "until": until.isoformat(),
                 },
             )
+            # T24-BD (TR-INC-6): lockout 発火を HIGH incident emit
+            # 同一 user_id で繰り返し発生する場合 (継続攻撃) は count++ で集約される。
+            # 集約キーは dedupe_key で user_id を含めることで、user 別に 1 行を保つ。
+            try:
+                from feature_locator.observability import (
+                    Category,
+                    Severity,
+                    emit_incident,
+                )
+                emit_incident(
+                    severity=Severity.HIGH,
+                    category=Category.AUTH_LOCKOUT,
+                    title="認証失敗が閾値を超え、ユーザがロックアウトされた",
+                    detail={
+                        "user_id": user.user_id,
+                        "failed_attempts": new_count,
+                        "lockout_until": until.isoformat(),
+                        "threshold": self._lockout_threshold,
+                    },
+                    source="auth_service.lockout",
+                    dedupe_key=f"auth_lockout|user_id={user.user_id}",
+                    runbook="docs/admin/02_user_management.md",
+                )
+            except Exception:
+                # incident emit 失敗で認証フロー自体は壊さない (best-effort)
+                logger.exception("incident emit failed for auth lockout")

@@ -465,6 +465,23 @@ def daily(
                 },
             )
 
+    # T24-BD (TR-INC-1): daily 末尾で PRAGMA quick_check を実行し、
+    # 結果が 'ok' でなければ CRITICAL incident を emit する。
+    # 破損検知時は overall_ok を False に上書きして daily 自体も失敗扱いにする。
+    quick_check_result = _run_quick_check_postcheck(db_path, run_id=run_id, logger=logger)
+    if quick_check_result is not None and not quick_check_result.get("ok", False):
+        overall_ok = False
+        phase_records.append({
+            "name": "quick_check",
+            "ok": False,
+            "elapsed_sec": quick_check_result.get("elapsed_sec", 0.0),
+            "result": quick_check_result,
+            "error": {
+                "type": "DbIntegrityError",
+                "message": quick_check_result.get("pragma_result", "non-ok"),
+            },
+        })
+
     finished_at = datetime.now(UTC)
     elapsed_sec = round(time.perf_counter() - started_perf, 4)
 
@@ -489,6 +506,82 @@ def daily(
     )
     if not overall_ok:
         raise typer.Exit(code=1)
+
+
+def _run_quick_check_postcheck(
+    db_path: Path | None, *, run_id: str, logger: Any
+) -> dict[str, Any] | None:
+    """daily 末尾で ``PRAGMA quick_check`` を実行し、異常時に CRITICAL incident emit。
+
+    Args:
+        db_path: ``--db`` で上書きされた DB パス。None なら config 既定を使う
+        run_id: daily run ID (incident detail に含める)
+        logger: 呼出側 logger (構造化ログ用)
+
+    Returns:
+        ``{"ok": bool, "pragma_result": str, "elapsed_sec": float}`` の dict。
+        DB を開けない等の例外時は ``{"ok": False, "pragma_result": "<error>"}``。
+        db_path 不明で skip した場合のみ None。
+    """
+    import sqlite3
+    import time as _time
+
+    # db_path 未指定なら state/index.db を仮定 (config 解決は phase 内で済んでいる前提)
+    actual_path = db_path if db_path else Path("state/index.db")
+    if not actual_path.exists():
+        logger.warning(
+            "daily quick_check: db not found, skipped",
+            extra={"db_path": str(actual_path)},
+        )
+        return None
+
+    start = _time.perf_counter()
+    try:
+        conn = sqlite3.connect(str(actual_path))
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            result = conn.execute("PRAGMA quick_check").fetchone()
+            pragma_result = result[0] if result else "<empty>"
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        pragma_result = f"<sqlite_error: {exc}>"
+    elapsed = round(_time.perf_counter() - start, 4)
+
+    is_ok = pragma_result == "ok"
+    payload = {"ok": is_ok, "pragma_result": pragma_result, "elapsed_sec": elapsed}
+
+    if not is_ok:
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.CRITICAL,
+                category=Category.DB_INTEGRITY,
+                title="daily post-hook: PRAGMA quick_check returned non-ok",
+                detail={
+                    "run_id": run_id,
+                    "pragma_result": pragma_result,
+                    "db_path": str(actual_path),
+                    "elapsed_sec": elapsed,
+                },
+                source="cli.daily.post_hook",
+                runbook="doc/runbooks/db_operations.md#39-t2-整合性検査",
+            )
+        except Exception:
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "cli.daily.post_hook"},
+            )
+        logger.error(
+            "daily quick_check failed",
+            extra={"run_id": run_id, "pragma_result": pragma_result},
+        )
+    else:
+        logger.info(
+            "daily quick_check ok",
+            extra={"run_id": run_id, "elapsed_sec": elapsed},
+        )
+    return payload
 
 
 @app.command("scan")
@@ -529,23 +622,30 @@ def scan(config: Path = typer.Option(..., "--config", "-c")) -> None:
     # T24-BC: scan エラーが閾値超で incident 昇格
     error_count = len(report.errors)
     if error_count >= 10:
-        from feature_locator.observability import Severity, emit_incident
-        emit_incident(
-            severity=Severity.HIGH if error_count >= 100 else Severity.MEDIUM,
-            category="scan_error",
-            title=f"scan で {error_count} 件のエラー発生",
-            detail={
-                "run_id": report.run_id,
-                "error_count": error_count,
-                "added": report.added,
-                "modified": report.modified,
-                "deleted": report.deleted,
-                "roots_scanned": report.roots_scanned,
-                "first_errors": [str(e) for e in report.errors[:5]],
-            },
-            source="cli.scan",
-            runbook="doc/runbooks/target_roots_change.md#61-典型エラー",
-        )
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.HIGH if error_count >= 100 else Severity.MEDIUM,
+                category=Category.SCAN_ERROR,
+                title=f"scan で {error_count} 件のエラー発生",
+                detail={
+                    "run_id": report.run_id,
+                    "error_count": error_count,
+                    "added": report.added,
+                    "modified": report.modified,
+                    "deleted": report.deleted,
+                    "roots_scanned": report.roots_scanned,
+                    "first_errors": [str(e) for e in report.errors[:5]],
+                },
+                source="cli.scan",
+                runbook="doc/runbooks/target_roots_change.md#61-典型エラー",
+            )
+        except Exception:
+            # M3 (DR Round 1): incident sink 失敗をフォールバック logger に残す
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "cli.scan"},
+            )
 
 
 @app.command("convert")
@@ -2059,20 +2159,26 @@ def acl_sync(
     # T24-BC: errors > 0 を incident に昇格
     error_count = len(result.sync.errors)
     if error_count > 0:
-        from feature_locator.observability import Severity, emit_incident
-        emit_incident(
-            severity=Severity.HIGH if error_count >= 5 else Severity.MEDIUM,
-            category="acl_sync_error",
-            title=f"acl-sync で {error_count} 件のエラー発生",
-            detail={
-                "error_count": error_count,
-                "files_synced": result.sync.files_synced,
-                "ace_inserted": result.sync.ace_inserted,
-                "first_errors": [str(e) for e in result.sync.errors[:5]],
-            },
-            source="cli.acl_sync",
-            runbook="doc/runbooks/acl_sync.md#63-acl-sync-実行時の典型エラー",
-        )
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.HIGH if error_count >= 5 else Severity.MEDIUM,
+                category=Category.ACL_SYNC_ERROR,
+                title=f"acl-sync で {error_count} 件のエラー発生",
+                detail={
+                    "error_count": error_count,
+                    "files_synced": result.sync.files_synced,
+                    "ace_inserted": result.sync.ace_inserted,
+                    "first_errors": [str(e) for e in result.sync.errors[:5]],
+                },
+                source="cli.acl_sync",
+                runbook="doc/runbooks/acl_sync.md#63-acl-sync-実行時の典型エラー",
+            )
+        except Exception:
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "cli.acl_sync"},
+            )
 
 
 @app.command("acl-verify")
@@ -2129,19 +2235,25 @@ def acl_drift(
 
     # T24-BC: drift 検知を incident に昇格
     if drifted:
-        from feature_locator.observability import Severity, emit_incident
-        emit_incident(
-            severity=Severity.MEDIUM if len(drifted) < 10 else Severity.HIGH,
-            category="acl_drift",
-            title=f"NTFS ACL drift {len(drifted)} 件検知",
-            detail={
-                "checked": len(files),
-                "drifted_count": len(drifted),
-                "sample_paths": drifted[:5],
-            },
-            source="cli.acl_drift",
-            runbook="doc/runbooks/acl_sync.md#44-drift-ntfs-との乖離-検知",
-        )
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.MEDIUM if len(drifted) < 10 else Severity.HIGH,
+                category=Category.ACL_DRIFT,
+                title=f"NTFS ACL drift {len(drifted)} 件検知",
+                detail={
+                    "checked": len(files),
+                    "drifted_count": len(drifted),
+                    "sample_paths": drifted[:5],
+                },
+                source="cli.acl_drift",
+                runbook="doc/runbooks/acl_sync.md#44-drift-ntfs-との乖離-検知",
+            )
+        except Exception:
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "cli.acl_drift"},
+            )
 
 
 # -----------------------------------------------------------------------------
@@ -2183,19 +2295,25 @@ def audit_verify(
             "first_broken": result.first_broken_audit_id,
         })
         # T24-BC: audit chain 切断は CRITICAL incident
-        from feature_locator.observability import Severity, emit_incident
-        emit_incident(
-            severity=Severity.CRITICAL,
-            category="audit_chain_broken",
-            title="audit_log hash chain 整合性違反",
-            detail={
-                "checked_rows": result.checked_rows,
-                "first_broken_audit_id": result.first_broken_audit_id,
-                "error_message": result.error_message,
-            },
-            source="cli.audit_verify",
-            runbook="doc/runbooks/db_operations.md#uc6-t1-audit_log-の-hash-chain-検証",
-        )
+        try:
+            from feature_locator.observability import Category, Severity, emit_incident
+            emit_incident(
+                severity=Severity.CRITICAL,
+                category=Category.AUDIT_CHAIN_BROKEN,
+                title="audit_log hash chain 整合性違反",
+                detail={
+                    "checked_rows": result.checked_rows,
+                    "first_broken_audit_id": result.first_broken_audit_id,
+                    "error_message": result.error_message,
+                },
+                source="cli.audit_verify",
+                runbook="doc/runbooks/db_operations.md#uc6-t1-audit_log-の-hash-chain-検証",
+            )
+        except Exception:
+            logger.exception(
+                "incident_emit_failed",
+                extra={"event": "incident.emit_failed", "trigger": "cli.audit_verify"},
+            )
         raise typer.Exit(code=2)
 
 

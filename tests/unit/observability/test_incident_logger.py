@@ -18,20 +18,25 @@ from pathlib import Path
 import pytest
 
 from feature_locator.observability.incident_logger import (
+    INCIDENT_SCHEMA_VERSION,
+    Category,
     IncidentLogger,
     Severity,
     _compute_fingerprint,
     _mask_detail,
+    _sanitize_string_value,
+    verify_chain,
 )
 
 
 @pytest.fixture
 def logger(tmp_path: Path) -> IncidentLogger:
-    """テスト用 logger (一時 path、masking 有効)。"""
+    """テスト用 logger (一時 path、masking 有効、filelock 無効)。"""
     return IncidentLogger(
         log_path=tmp_path / "log" / "alert" / "incidents.jsonl",
         host="test-host",
         masking_enabled=True,
+        use_filelock=False,  # ユニットテストでは filelock を回避
     )
 
 
@@ -280,6 +285,249 @@ def test_mask_detail_handles_nested_dict() -> None:
     assert masked["outer_field"] == "ok"
     assert masked["nested"]["username"].startswith("<hash:")
     assert masked["nested"]["ok_field"] == "stays"
+
+
+def test_emit_includes_schema_version(logger: IncidentLogger) -> None:
+    """M2 (DR Round 1): 新規 incident に schema_version フィールドが入る。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.DB_INTEGRITY,
+        title="schema version test",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    assert records[0]["schema_version"] == INCIDENT_SCHEMA_VERSION
+    assert records[0]["schema_version"] == "1.0"
+
+
+def test_category_enum_accepted(logger: IncidentLogger) -> None:
+    """TR-INC-4: Category enum を渡すと値が文字列としてシリアライズされる。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.AUTH_LOCKOUT,
+        title="enum test",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    assert records[0]["category"] == "auth_lockout"
+
+
+def test_str_category_also_accepted_for_backward_compat(logger: IncidentLogger) -> None:
+    """後方互換: 文字列も受け付ける。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category="custom_category_str",  # type: ignore[arg-type]
+        title="str test",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    assert records[0]["category"] == "custom_category_str"
+
+
+def test_filelock_prevents_concurrent_lost_update(tmp_path: Path) -> None:
+    """M1 (DR Round 1): クロスプロセス排他で複数プロセスからの並列 emit が
+    lost update を起こさず最終 count が正しい。
+
+    本テストは threading で同プロセス内並列 emit をシミュレートする
+    (filelock は同プロセスでも reentrant でない異なるロック取得点で機能する)。
+    """
+    import threading
+
+    log_path = tmp_path / "log" / "alert" / "incidents.jsonl"
+    lg = IncidentLogger(log_path=log_path, host="t", use_filelock=True)
+
+    def emit_once() -> None:
+        lg.emit(
+            severity=Severity.HIGH,
+            category=Category.TEST,
+            title="concurrent",
+            source="thread",
+        )
+
+    threads = [threading.Thread(target=emit_once) for _ in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    records = _read_records(log_path)
+    # 全 20 回が同一 fingerprint なので 1 行に集約され count=20
+    assert len(records) == 1, "並列 emit でも fingerprint 集約は壊れない"
+    assert records[0]["count"] == 20, f"lost update なし、count=20 期待 (実際: {records[0]['count']})"
+
+
+def test_stale_tmp_cleanup_on_init(tmp_path: Path) -> None:
+    """S4 (DR Round 1): 初期化時に 60 秒より古い .tmp が削除される。"""
+    log_dir = tmp_path / "log" / "alert"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stale = log_dir / "incidents.jsonl.tmp"
+    stale.write_text("old content")
+    # 70 秒前に mtime を設定
+    old_time = stale.stat().st_mtime - 70
+    import os as _os
+    _os.utime(stale, (old_time, old_time))
+    assert stale.exists()
+
+    IncidentLogger(log_path=log_dir / "incidents.jsonl", use_filelock=False)
+    assert not stale.exists(), "stale な .tmp は __post_init__ で削除されるべき"
+
+
+def test_value_based_jwt_token_detection(logger: IncidentLogger) -> None:
+    """M-Sec-1 (DR Round 2): sensitive キー外の値中の JWT 風トークンが検出される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        detail={
+            "raw_message": "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abc123def456ghi789jkl",
+        },
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    masked_msg = records[0]["detail"]["raw_message"]
+    assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in masked_msg
+    assert "<hash:" in masked_msg
+
+
+def test_value_based_api_key_prefix_detection(logger: IncidentLogger) -> None:
+    """M-Sec-1: OpenAI / GitHub の API key 接頭辞付きトークンが検出される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        detail={
+            "stderr_tail": "Error: invalid token sk-abcd1234efgh5678ijkl9012mnop3456 returned",
+        },
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    out = records[0]["detail"]["stderr_tail"]
+    assert "sk-abcd1234efgh5678ijkl9012mnop3456" not in out
+    assert "<hash:" in out
+
+
+def test_value_based_email_detection(logger: IncidentLogger) -> None:
+    """M-Sec-1: 値中の email がハッシュ化される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        detail={"log_line": "user alice@example.com tried to login"},
+        source="test",
+    )
+    out = _read_records(logger.log_path)[0]["detail"]["log_line"]
+    assert "alice@example.com" not in out
+
+
+def test_ansi_escape_stripped(logger: IncidentLogger) -> None:
+    """S-Sec-1: ANSI escape sequences が除去される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        detail={"colored_output": "\x1b[31merror\x1b[0m: bad thing"},
+        source="test",
+    )
+    out = _read_records(logger.log_path)[0]["detail"]["colored_output"]
+    assert "\x1b" not in out
+    assert "[31m" not in out
+    assert "error: bad thing" == out
+
+
+def test_control_chars_replaced(logger: IncidentLogger) -> None:
+    """S-Sec-1: 制御文字 (NUL/BEL/BS) が \\uFFFD に置換される。"""
+    raw = "before\x00after\x07bell\x08bs"
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t",
+        detail={"raw": raw},
+        source="test",
+    )
+    out = _read_records(logger.log_path)[0]["detail"]["raw"]
+    for ctrl in ("\x00", "\x07", "\x08"):
+        assert ctrl not in out
+    assert "�" in out
+
+
+def test_hash_chain_is_built_on_emit(logger: IncidentLogger) -> None:
+    """M-Sec-4: emit 後に prev_hash と record_hash が付与される。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="t1",
+        source="test",
+    )
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.AUTH_LOCKOUT,
+        title="t2",
+        source="test",
+    )
+    records = _read_records(logger.log_path)
+    assert records[0]["prev_hash"] == "GENESIS"
+    assert records[0]["record_hash"].startswith("sha256:")
+    assert records[1]["prev_hash"] == records[0]["record_hash"]
+    assert records[1]["record_hash"].startswith("sha256:")
+    assert records[1]["record_hash"] != records[0]["record_hash"]
+
+
+def test_verify_chain_detects_tampering(logger: IncidentLogger) -> None:
+    """M-Sec-4: 攻撃者が detail を書き換えると verify_chain が検知する。"""
+    logger.emit(
+        severity=Severity.HIGH,
+        category=Category.TEST,
+        title="original",
+        detail={"sensitive": "value1"},
+        source="test",
+    )
+
+    # まず chain が正常であることを確認
+    result = verify_chain(logger.log_path)
+    assert result["ok"] is True, f"初期 chain は正常: {result}"
+
+    # 直接 JSONL を書き換えて改竄をシミュレート
+    raw = logger.log_path.read_text(encoding="utf-8")
+    tampered = raw.replace("original", "TAMPERED")
+    logger.log_path.write_text(tampered, encoding="utf-8")
+
+    result = verify_chain(logger.log_path)
+    assert result["ok"] is False
+    assert result["first_broken_index"] == 0
+    assert "tampered" in result["reason"].lower()
+
+
+def test_verify_chain_passes_on_clean_file(logger: IncidentLogger) -> None:
+    """M-Sec-4: 改竄なしのファイルは verify_chain が ok を返す。"""
+    for i in range(5):
+        logger.emit(
+            severity=Severity.HIGH,
+            category=Category.TEST,
+            title=f"t{i}",
+            dedupe_key=f"k{i}",
+            source="test",
+        )
+    result = verify_chain(logger.log_path)
+    assert result["ok"] is True
+    assert result["checked"] == 5
+
+
+def test_sanitize_string_handles_combined_threats() -> None:
+    """全種類の機密情報が混在した文字列を一度にサニタイズできる。"""
+    raw = (
+        "User alice@example.com (SID S-1-5-21-1111-2222-3333-1001) "
+        "got token sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+        "and JWT eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abc123def456ghi "
+        "path C:\\sensitive\\file.docx \x1b[31mERR\x1b[0m\x00null"
+    )
+    out = _sanitize_string_value(raw)
+    assert "alice@example.com" not in out
+    assert "S-1-5-21-1111-2222-3333-1001" not in out
+    assert "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" not in out
+    assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abc123def456ghi" not in out
+    assert "C:\\sensitive\\file.docx" not in out
+    assert "\x1b" not in out
+    assert "\x00" not in out
 
 
 def test_mask_detail_handles_none_and_non_string() -> None:

@@ -13,15 +13,21 @@
 from __future__ import annotations
 
 from feature_locator.observability.incident_logger import (
+    INCIDENT_SCHEMA_VERSION,
+    Category,
     IncidentLogger,
     Severity,
     emit_incident,
     get_default_logger,
+    verify_chain,
 )
 
 __all__ = [
+    "INCIDENT_SCHEMA_VERSION",
+    "Category",
     "IncidentLogger",
     "Severity",
     "emit_incident",
     "get_default_logger",
+    "verify_chain",
 ]

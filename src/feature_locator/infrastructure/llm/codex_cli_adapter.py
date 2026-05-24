@@ -434,6 +434,11 @@ class CodexCliAdapter(LlmAdapter):
             )
             raise RuntimeError("codex exec returned empty stdout")
 
+        # T24-BD (TR-INC-7): 応答内に URL / 画像 / 外部参照が混入していたら incident emit。
+        # external_access_policy.md F2 / F10 で要求される zero-click exfil 対策。
+        # codex に --disable web_search 系を渡しているが、念のため出力側でも検知する。
+        _detect_external_access_in_response(answer, elapsed_ms=elapsed_ms)
+
         logger.info(
             "codex_cli generate done",
             extra={
@@ -448,6 +453,55 @@ class CodexCliAdapter(LlmAdapter):
             latency_ms=elapsed_ms,
             token_count=0,  # codex CLI から token 数は取得しない
         )
+
+
+_URL_PATTERN = __import__("re").compile(r"https?://[^\s\)\]'\"<>]+", __import__("re").IGNORECASE)
+_MARKDOWN_IMG_PATTERN = __import__("re").compile(r"!\[[^\]]*\]\(([^)]+)\)")
+
+
+def _detect_external_access_in_response(
+    answer: str, *, elapsed_ms: int
+) -> None:
+    """codex の応答テキストから URL / Markdown image を検出し、incident emit する。
+
+    検出は **post-check** であり、応答自体はそのまま呼出元に返す (フィルタリング
+    は呼出側 ``LlmGuardrail`` の責務、本関数は **検知 + 通知のみ**)。zero-click
+    exfil 対策の二段目: codex CLI フラグ (--disable) が万一バイパスされた場合に
+    も気付ける仕組み (defense in depth)。
+
+    Args:
+        answer: codex の応答テキスト
+        elapsed_ms: 呼出経過時間 (incident detail 用)
+    """
+    urls = _URL_PATTERN.findall(answer)
+    imgs = _MARKDOWN_IMG_PATTERN.findall(answer)
+    # 社内ドメイン allowlist は呼出側 guardrail の責務。本検知は外部 URL 候補
+    # を全て incident に上げ、運用者がフィルタ強化判断できるようにする。
+    if not urls and not imgs:
+        return
+
+    try:
+        from feature_locator.observability import Category, Severity, emit_incident
+        emit_incident(
+            severity=Severity.HIGH,
+            category=Category.EXTERNAL_ACCESS_DETECTED,
+            title=(
+                f"codex 応答に外部 URL/img が混入 (url={len(urls)}, img={len(imgs)})"
+            ),
+            detail={
+                "url_count": len(urls),
+                "img_count": len(imgs),
+                "sample_urls": urls[:5],
+                "sample_imgs": imgs[:5],
+                "answer_len": len(answer),
+                "elapsed_ms": elapsed_ms,
+            },
+            source="codex_cli_adapter.post_check",
+            runbook="doc/architecture/external_access_policy.md",
+        )
+    except Exception:
+        # incident emit 失敗で codex 応答自体は壊さない (best-effort)
+        logger.exception("incident emit failed for external_access_detected")
 
 
 __all__ = [

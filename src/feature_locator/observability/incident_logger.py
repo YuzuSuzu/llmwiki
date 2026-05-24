@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import socket
@@ -48,6 +49,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock, Timeout
+
+#: 本モジュール用フォールバック logger (sink 自体が壊れた時の最終受け皿)。
+#: 既存 ``logs/feature_locator.log`` への構造化 JSON 書込に流れる。
+_FALLBACK_LOGGER: logging.Logger = logging.getLogger("feature_locator.observability.incident")
+
+#: schema_version (T24-BD M2 — 別アプリとの前方互換性ネゴシエーション用)。
+#: メジャー (1.x) は破壊的変更時のみ increment、マイナーは後方互換変更で increment。
+INCIDENT_SCHEMA_VERSION: str = "1.0"
 
 # ============================================================
 # Severity enum
@@ -71,6 +82,52 @@ class Severity(str, Enum):
     MEDIUM = "medium"
     LOW = "low"
     INFO = "info"
+
+
+class Category(str, Enum):
+    """incident のカテゴリ (T24-BD で enum 化、TR-INC-4)。
+
+    分類規約:
+
+    - **DB / Schema**: ``DB_INTEGRITY`` / ``DB_LOCKED`` / ``MIGRATION_FAILED``
+    - **ACL**: ``ACL_SYNC_ERROR`` / ``ACL_DRIFT``
+    - **Audit**: ``AUDIT_CHAIN_BROKEN``
+    - **Scan / Convert / Index**: ``SCAN_ERROR`` / ``CONVERT_ERROR`` / ``INDEX_ERROR``
+    - **Auth**: ``AUTH_LOCKOUT`` / ``AUTH_FAILURE_BURST``
+    - **LLM**: ``LLM_ERROR`` / ``EXTERNAL_ACCESS_BLOCKED`` / ``EXTERNAL_ACCESS_DETECTED``
+    - **System**: ``DISK_LOW`` / ``CONFIG_INVALID`` / ``PROCESS_CRASH``
+    - **Test / Misc**: ``TEST`` (テスト用、本番では使わない)
+
+    呼出側は文字列リテラルではなく ``Category.DB_INTEGRITY`` を使うこと
+    (typo 防止)。後方互換のため :meth:`IncidentLogger.emit` は str も受け付ける。
+    """
+
+    # DB / Schema
+    DB_INTEGRITY = "db_integrity"
+    DB_LOCKED = "db_locked"
+    MIGRATION_FAILED = "migration_failed"
+    # ACL
+    ACL_SYNC_ERROR = "acl_sync_error"
+    ACL_DRIFT = "acl_drift"
+    # Audit
+    AUDIT_CHAIN_BROKEN = "audit_chain_broken"
+    # Scan / Convert / Index
+    SCAN_ERROR = "scan_error"
+    CONVERT_ERROR = "convert_error"
+    INDEX_ERROR = "index_error"
+    # Auth
+    AUTH_LOCKOUT = "auth_lockout"
+    AUTH_FAILURE_BURST = "auth_failure_burst"
+    # LLM
+    LLM_ERROR = "llm_error"
+    EXTERNAL_ACCESS_BLOCKED = "external_access_blocked"
+    EXTERNAL_ACCESS_DETECTED = "external_access_detected"
+    # System
+    DISK_LOW = "disk_low"
+    CONFIG_INVALID = "config_invalid"
+    PROCESS_CRASH = "process_crash"
+    # Misc
+    TEST = "test"
 
 
 # ============================================================
@@ -116,10 +173,37 @@ _HASH_PREFIX_LEN: int = 8
 #: write 全体を直列化するロック (プロセス内スレッドセーフ確保)。
 _WRITE_LOCK: threading.Lock = threading.Lock()
 
+#: クロスプロセス排他用 ``filelock.FileLock`` の取得タイムアウト秒。
+#: 5 秒を超えても取れない場合は別プロセスのデッドロックを疑い、フォールバック emit。
+_FILE_LOCK_TIMEOUT_SEC: float = 5.0
+
+#: ``.tmp`` 残骸が stale と判定される age (秒)。起動時に削除される。
+_STALE_TMP_AGE_SEC: float = 60.0
+
 #: 絶対パス検出 regex (``logging_setup._ABS_PATH_PATTERN`` と整合)。
 _ABS_PATH_PATTERN: re.Pattern[str] = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"']*)|(?:\\\\[^\s\"']+)"
 )
+
+#: 値ベース機密検出 (M-Sec-1)。``logging_setup`` の各 regex と整合。
+_SID_PATTERN: re.Pattern[str] = re.compile(r"S-1-\d+(?:-\d+){3,}")
+_EMAIL_PATTERN: re.Pattern[str] = re.compile(
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+)
+#: JWT / Bearer token / API key 風文字列 (40 文字以上の base64url charset)。
+_JWT_TOKEN_PATTERN: re.Pattern[str] = re.compile(
+    r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![A-Za-z0-9_-])"
+)
+#: API key 接頭辞付きトークン (OpenAI / GitHub / Anthropic 等)。
+_API_KEY_PREFIX_PATTERN: re.Pattern[str] = re.compile(
+    r"(?:sk-|ghp_|gho_|ghs_|pat_|xoxb-|xoxp-)[A-Za-z0-9_\-]{16,}"
+)
+
+#: 制御文字 / ANSI escape の除去 (S-Sec-1)。
+_CONTROL_CHAR_PATTERN: re.Pattern[str] = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f]"
+)
+_ANSI_ESCAPE_PATTERN: re.Pattern[str] = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 # ============================================================
@@ -146,12 +230,35 @@ def _mask_value(value: Any) -> Any:
     return _hash_value(str(value))
 
 
-def _mask_detail(detail: dict[str, Any]) -> dict[str, Any]:
-    """``detail`` 全体に対し sensitive キーをマスキングする。
+def _sanitize_string_value(value: str) -> str:
+    """string 値 1 つに対するマスキング + サニタイズの統合適用 (M-Sec-1 / S-Sec-1)。
 
-    再帰的に dict を辿り、キー名が ``_SENSITIVE_KEYS`` に含まれる場合のみ
-    値をハッシュ化する。string 値の中に絶対パスが埋め込まれている場合も
-    ``_ABS_PATH_PATTERN`` で置換する。
+    順序:
+    1. ANSI escape 除去 (S-Sec-1、injection 対策)
+    2. その他制御文字を ``\\uFFFD`` に置換 (S-Sec-1)
+    3. 絶対パス → hash (NFR-S-14)
+    4. SID → hash (NFR-S-20)
+    5. email → hash
+    6. API key 接頭辞 (sk-/ghp_/...) → hash
+    7. JWT/Bearer 長トークン → hash
+    """
+    s = _ANSI_ESCAPE_PATTERN.sub("", value)
+    s = _CONTROL_CHAR_PATTERN.sub("�", s)
+    s = _ABS_PATH_PATTERN.sub(lambda m: _hash_value(m.group(0)), s)
+    s = _SID_PATTERN.sub(lambda m: _hash_value(m.group(0)), s)
+    s = _EMAIL_PATTERN.sub(lambda m: _hash_value(m.group(0)), s)
+    s = _API_KEY_PREFIX_PATTERN.sub(lambda m: _hash_value(m.group(0)), s)
+    s = _JWT_TOKEN_PATTERN.sub(lambda m: _hash_value(m.group(0)), s)
+    return s
+
+
+def _mask_detail(detail: dict[str, Any]) -> dict[str, Any]:
+    """``detail`` 全体に対し sensitive キー + 値ベース機密検出を適用する。
+
+    M-Sec-1 (DR Round 2): キー名ベースの ``_SENSITIVE_KEYS`` 判定だけでなく、
+    全 string 値に対して ``_sanitize_string_value`` を適用する。これにより
+    呼出側が ``detail={"raw_password": "..."}`` のように sensitive キー外で
+    機密を渡しても、値中の SID / email / token は検出されハッシュ化される。
     """
     if not isinstance(detail, dict):
         return detail
@@ -161,10 +268,13 @@ def _mask_detail(detail: dict[str, Any]) -> dict[str, Any]:
             masked[key] = _mask_value(value)
         elif isinstance(value, dict):
             masked[key] = _mask_detail(value)
+        elif isinstance(value, list):
+            masked[key] = [
+                _sanitize_string_value(v) if isinstance(v, str) else v
+                for v in value
+            ]
         elif isinstance(value, str):
-            masked[key] = _ABS_PATH_PATTERN.sub(
-                lambda m: _hash_value(m.group(0)), value
-            )
+            masked[key] = _sanitize_string_value(value)
         else:
             masked[key] = value
     return masked
@@ -211,11 +321,45 @@ class IncidentLogger:
     #: マスキングを有効化するか (テストでは False にしてもよい)。
     masking_enabled: bool = True
 
+    #: クロスプロセス排他ロックを使うか。テストでは無効化してもよい。
+    use_filelock: bool = True
+
+    def __post_init__(self) -> None:
+        """初期化時に stale ``.tmp`` を掃除する (M3/S4 対応)。"""
+        try:
+            self._cleanup_stale_tmp_files()
+        except Exception:
+            # 掃除失敗で初期化を止めない
+            _FALLBACK_LOGGER.exception("incident_logger: stale tmp cleanup failed")
+
+    def _cleanup_stale_tmp_files(self) -> None:
+        """log_path 親ディレクトリの古い ``*.tmp`` を削除する。"""
+        parent = self.log_path.parent
+        if not parent.exists():
+            return
+        now = time.time()
+        for tmp in parent.glob("*.tmp"):
+            try:
+                age = now - tmp.stat().st_mtime
+                if age > _STALE_TMP_AGE_SEC:
+                    tmp.unlink(missing_ok=True)
+                    _FALLBACK_LOGGER.warning(
+                        "incident_logger: removed stale tmp",
+                        extra={"tmp": str(tmp), "age_sec": round(age, 1)},
+                    )
+            except OSError:
+                continue
+
+    @property
+    def _file_lock_path(self) -> Path:
+        """``incidents.jsonl.lock`` のパス。"""
+        return self.log_path.with_suffix(self.log_path.suffix + ".lock")
+
     def emit(
         self,
         *,
         severity: Severity,
-        category: str,
+        category: Category | str,
         title: str,
         detail: dict[str, Any] | None = None,
         source: str = "unknown",
@@ -242,31 +386,61 @@ class IncidentLogger:
             _mask_detail(detail or {}) if self.masking_enabled else (detail or {})
         )
 
+        # Category enum -> str (TR-INC-4)
+        category_str = category.value if isinstance(category, Category) else str(category)
+
         now_iso = _now_iso()
         fingerprint = _compute_fingerprint(
-            category=category,
+            category=category_str,
             dedupe_key=dedupe_key,
             source=source,
             host=self.host,
         )
 
-        with _WRITE_LOCK:
-            existing = _load_incidents(self.log_path)
-            updated = _upsert(
-                existing,
-                fingerprint=fingerprint,
-                severity=severity.value,
-                category=category,
-                title=title,
-                detail=masked_detail,
-                source=source,
-                host=self.host,
-                runbook=runbook,
-                status=status,
-                now_iso=now_iso,
-                dedupe_key=dedupe_key,
+        try:
+            # クロスプロセス排他 (M1): 親ディレクトリ作成は filelock 取得前に必要
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+            if self.use_filelock:
+                file_lock_ctx = FileLock(
+                    str(self._file_lock_path), timeout=_FILE_LOCK_TIMEOUT_SEC
+                )
+            else:
+                file_lock_ctx = _NullContext()
+
+            with _WRITE_LOCK:  # スレッド内排他
+                with file_lock_ctx:  # プロセス間排他
+                    existing = _load_incidents(self.log_path)
+                    updated = _upsert(
+                        existing,
+                        fingerprint=fingerprint,
+                        severity=severity.value,
+                        category=category_str,
+                        title=title,
+                        detail=masked_detail,
+                        source=source,
+                        host=self.host,
+                        runbook=runbook,
+                        status=status,
+                        now_iso=now_iso,
+                        dedupe_key=dedupe_key,
+                    )
+                    _atomic_write(self.log_path, updated)
+        except Timeout:
+            # クロスプロセスロック取得失敗 (M3): フォールバック logger に記録し、
+            # 通常 logger も含めて 2 重通知することで、別アプリが mtime 監視で
+            # 「sink 自体の沈黙」を検知できる材料を残す
+            _FALLBACK_LOGGER.error(
+                "incident_logger: filelock timeout, dropping incident",
+                extra={
+                    "category": category_str,
+                    "severity": severity.value,
+                    "source": source,
+                    "fingerprint": fingerprint,
+                    "timeout_sec": _FILE_LOCK_TIMEOUT_SEC,
+                },
             )
-            _atomic_write(self.log_path, updated)
+            raise
 
         # 返り値は呼び出し側のテストや audit ログ連携用
         for record in updated:
@@ -281,19 +455,36 @@ class IncidentLogger:
         Returns:
             True なら該当 incident を更新、False なら fingerprint 未存在
         """
+        if self.use_filelock and self.log_path.exists():
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            file_lock_ctx: Any = FileLock(
+                str(self._file_lock_path), timeout=_FILE_LOCK_TIMEOUT_SEC
+            )
+        else:
+            file_lock_ctx = _NullContext()
+
         with _WRITE_LOCK:
-            existing = _load_incidents(self.log_path)
-            found = False
-            now_iso = _now_iso()
-            for record in existing:
-                if record["fingerprint"] == fingerprint and record["status"] != "resolved":
-                    record["status"] = "resolved"
-                    record["resolved_at"] = now_iso
-                    record["last_seen"] = now_iso
-                    found = True
-            if found:
-                _atomic_write(self.log_path, existing)
-            return found
+            with file_lock_ctx:
+                existing = _load_incidents(self.log_path)
+                found = False
+                now_iso = _now_iso()
+                for record in existing:
+                    if record["fingerprint"] == fingerprint and record["status"] != "resolved":
+                        record["status"] = "resolved"
+                        record["resolved_at"] = now_iso
+                        record["last_seen"] = now_iso
+                        found = True
+                if found:
+                    _atomic_write(self.log_path, existing)
+                return found
+
+
+class _NullContext:
+    """no-op context manager (filelock 無効化用)。"""
+    def __enter__(self) -> "_NullContext":
+        return self
+    def __exit__(self, *args: Any) -> None:
+        return None
 
 
 # ============================================================
@@ -367,6 +558,7 @@ def _upsert(
 
     # 新規 incident
     new_record: dict[str, Any] = {
+        "schema_version": INCIDENT_SCHEMA_VERSION,  # M2: 別アプリとの前方互換性
         "incident_id": _new_incident_id(),
         "ts": now_iso,
         "first_seen": now_iso,
@@ -399,6 +591,89 @@ def _severity_rank(severity: str) -> int:
     }.get(severity, 0)
 
 
+def _compute_record_hash(record: dict[str, Any], prev_hash: str) -> str:
+    """incident レコード 1 件分の ``record_hash`` を計算する (M-Sec-4 hash chain)。
+
+    canonical JSON (sort_keys=True) + prev_hash を SHA-256 でハッシュ化する。
+    ``record_hash`` 自体と ``prev_hash`` 自体は対象外 (循環防止)。
+
+    Args:
+        record: incident 1 件分の dict (``record_hash`` 抜きでよい)
+        prev_hash: 1 つ前のレコードの ``record_hash`` (先頭は "GENESIS")
+
+    Returns:
+        ``sha256:<16hex>`` 形式の文字列。先頭 16hex のみ取る (compact)。
+    """
+    # record から chain 系フィールドを除いて canonical JSON 化
+    canonical = {k: v for k, v in record.items() if k not in {"record_hash", "prev_hash"}}
+    payload = json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str)
+    digest_input = f"{prev_hash}|{payload}"
+    digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
+    return f"sha256:{digest[:16]}"
+
+
+def _rechain_all(records: list[dict[str, Any]]) -> None:
+    """全レコードに対し chain を再計算する (Upsert で last_seen / count が変わるため)。
+
+    M-Sec-4: 改竄検知の前提として、出力ファイル全体に対して prev_hash → record_hash の
+    連鎖が常に整合していることを保証する。Upsert で 1 行更新すると後続行の prev_hash は
+    変わらないが、当該行の record_hash は変わるので、その後のレコードを全て chain
+    再計算する必要がある (O(N) per write、N=数千なら問題ない)。
+    """
+    prev = "GENESIS"
+    for rec in records:
+        rec["prev_hash"] = prev
+        # record_hash を抜いた canonical で再計算
+        rec.pop("record_hash", None)
+        rh = _compute_record_hash(rec, prev)
+        rec["record_hash"] = rh
+        prev = rh
+
+
+def verify_chain(log_path: Path) -> dict[str, Any]:
+    """``incidents.jsonl`` の hash chain を検証する (M-Sec-4)。
+
+    別アプリ (メール通知) は読取前に本関数で検証することが推奨される。
+    検証失敗時は ``feature_locator.log`` に ``incident_chain_violation`` を残し、
+    通知から漏れた可能性があることを SOC に伝える。
+
+    Returns:
+        ``{"ok": bool, "checked": N, "first_broken_index": int | None, "reason": str | None}``
+    """
+    if not log_path.exists():
+        return {"ok": True, "checked": 0, "first_broken_index": None, "reason": None}
+
+    records = _load_incidents(log_path)
+    prev = "GENESIS"
+    for idx, rec in enumerate(records):
+        rec_prev = rec.get("prev_hash")
+        rec_hash = rec.get("record_hash")
+        if rec_prev != prev:
+            return {
+                "ok": False,
+                "checked": idx,
+                "first_broken_index": idx,
+                "reason": f"prev_hash mismatch at index {idx}",
+            }
+        if rec_hash is None:
+            return {
+                "ok": False,
+                "checked": idx,
+                "first_broken_index": idx,
+                "reason": f"missing record_hash at index {idx}",
+            }
+        expected = _compute_record_hash(rec, prev)
+        if rec_hash != expected:
+            return {
+                "ok": False,
+                "checked": idx,
+                "first_broken_index": idx,
+                "reason": f"record_hash tampered at index {idx}",
+            }
+        prev = rec_hash
+    return {"ok": True, "checked": len(records), "first_broken_index": None, "reason": None}
+
+
 def _new_incident_id() -> str:
     """ULID 風の時系列ソート可能 ID (簡易実装、UUID v4 で代替)。
 
@@ -412,8 +687,13 @@ def _new_incident_id() -> str:
 
 
 def _atomic_write(log_path: Path, records: list[dict[str, Any]]) -> None:
-    """JSONL を atomic write する (temp file → ``os.replace``)。"""
+    """JSONL を atomic write する (temp file → ``os.replace``)。
+
+    書込前に全件 chain 再計算 (M-Sec-4) を行うため、本関数は **必ず最新の
+    hash chain が書き出される** ことを保証する。
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    _rechain_all(records)  # M-Sec-4: 毎回 chain を再計算
     tmp_path = log_path.with_suffix(log_path.suffix + ".tmp")
     with tmp_path.open("w", encoding="utf-8", newline="\n") as fp:
         for record in records:
@@ -445,7 +725,7 @@ def get_default_logger() -> IncidentLogger:
 def emit_incident(
     *,
     severity: Severity,
-    category: str,
+    category: Category | str,
     title: str,
     detail: dict[str, Any] | None = None,
     source: str = "unknown",

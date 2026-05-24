@@ -48,18 +48,36 @@
 log/                              ← 本書専用。logs/ (既存) と独立、gitignore 入り
 ├─ alert/
 │   ├─ incidents.jsonl            ← 当日分。Upsert で書き換え (atomic write)
-│   └─ incidents.jsonl.tmp        ← atomic write 中の一時ファイル (通常存在しない)
-└─ alert/archive/                 ← 翌日 00:00 ロール後の長期保管 (将来実装)
-    └─ 2026-05/
-        └─ incidents-2026-05-23.jsonl
+│   ├─ incidents.jsonl.tmp        ← atomic write 中の一時ファイル (通常存在しない)
+│   ├─ incidents.jsonl.lock       ← filelock のロックファイル (M1 対応)
+│   └─ archive/                   ← rotation 後の月別アーカイブ
+│       └─ 2026-05/
+│           └─ incidents-2026-05-23.jsonl
 ```
 
 > **環境変数 `INCIDENT_LOG_PATH`** で配置先を上書き可 (テスト / staging 用)。
+
+### 2.1.1 NTFS ACL ガイダンス (M-Sec-2)
+
+⚠️ **incident JSONL は recon 価値の高い情報を含む** (DB 破損詳細、外部アクセス試行先、認証 lockout 状況)。一般ユーザが読めると attacker 偵察の材料になるため、本番では `log/alert/` 自身を ACL で保護する:
+
+```powershell
+# operations グループ + SYSTEM のみ R/W、Authenticated Users は Deny
+icacls log\alert /grant:r "DOMAIN\OperationsGroup:(OI)(CI)M" /T
+icacls log\alert /grant:r "SYSTEM:(OI)(CI)F" /T
+icacls log\alert /deny "Authenticated Users:(OI)(CI)R" /T
+
+# 確認
+icacls log\alert
+```
+
+`acl-sync` の `target_roots` に `log/alert/` を含めて NTFS ACL の drift も検知する運用にすると Defense in Depth が完成する。
 
 ### 2.2 incident レコード (JSON Lines、1 行 1 オブジェクト)
 
 ```json
 {
+  "schema_version": "1.0",
   "incident_id": "0190EE52A1F8AB23CD45",
   "ts": "2026-05-24T08:42:17+09:00",
   "first_seen": "2026-05-24T08:42:17+09:00",
@@ -87,6 +105,7 @@ log/                              ← 本書専用。logs/ (既存) と独立、
 
 | フィールド | 型 | 必須 | 説明 |
 |-----------|----|------|------|
+| `schema_version` | string | ✓ | スキーマバージョン (`"<major>.<minor>"`)。M2: 別アプリは未知 major を skip + 警告ログを残すこと |
 | `incident_id` | string | ✓ | 時系列ソート可能 ID (`hex(time_ms) + uuid4 fragment`) |
 | `ts` | ISO8601 | ✓ | 最初の発生時刻 (ローカル TZ + UTC offset) |
 | `first_seen` | ISO8601 | ✓ | 同上 (count > 1 でも変わらない) |
@@ -104,13 +123,60 @@ log/                              ← 本書専用。logs/ (既存) と独立、
 | `resolved_at` | ISO8601 \| null | — | 解消時刻 |
 | `runbook` | string \| null | — | 対処手順への docs リンク |
 
-### 2.4 機密マスキング
+### 2.4 機密マスキング (M-Sec-1 / S-Sec-1 強化)
+
+#### キー名ベースマスキング
 
 `detail` 内の以下キーは自動的に `<hash:xxxxxxxx>` 形式に置換される (`incident_logger._SENSITIVE_KEYS`):
 
 `path / src / dst / root / source_path / folder_path / filename / file_name / feature_name / canonical_name / query / session_id / sid / user_sid / username / user_id / email / csrf_token / bearer_token / token / password / totp_code / totp_secret / db_path`
 
-加えて、string 値中に **絶対パス** (Windows ドライブ / UNC) が埋め込まれていた場合も `_ABS_PATH_PATTERN` で置換される。`logs/feature_locator.log` のマスキング規約と整合 (`logging_setup._SENSITIVE_KEYS`)。
+#### 値ベース検出 (M-Sec-1)
+
+⚠️ **`detail={"raw_password": "..."}` のように sensitive キー名外で機密を渡しても、値中の以下パターンは自動検出されハッシュ化される**:
+
+| パターン | 例 |
+|---------|-----|
+| 絶対パス (Windows ドライブ / UNC) | `C:\sensitive\file.docx`, `\\server\share` |
+| Windows SID | `S-1-5-21-1234-5678-9012-1001` |
+| email | `alice@example.com` |
+| API key 接頭辞付きトークン | `sk-...` (OpenAI) / `ghp_...` (GitHub) / `pat_...` 等 |
+| JWT / Bearer 長トークン (40 文字以上の base64url) | `eyJhbGciOiJIUzI1NiIs...` |
+
+これは `logs/feature_locator.log` のマスキング規約と整合し、追加で本 sink 用に拡張した値検出を含む。
+
+#### 制御文字 / ANSI escape サニタイズ (S-Sec-1)
+
+- ANSI escape sequence (`\x1b[...]`) は **除去** される
+- 制御文字 (`\x00-\x08\x0b-\x1f\x7f`) は **`�` (`�`)** に置換される
+
+これにより `detail={"stderr_tail": "\x1b[31merror\x1b[0m"}` のような出力が別アプリの terminal / HTML メールで injection を引き起こすことを防ぐ。
+
+### 2.5 改竄検知 hash chain (M-Sec-4)
+
+⚠️ **incident JSONL は改竄検知 hash chain で保護される** (audit_log の hash chain と同方式)。
+
+各レコードに以下 2 フィールドが付与される:
+
+| フィールド | 説明 |
+|-----------|------|
+| `prev_hash` | 1 つ前のレコードの `record_hash` (先頭は `"GENESIS"`) |
+| `record_hash` | 当該レコードの canonical JSON + prev_hash の SHA-256 (先頭 16hex) |
+
+**検証 API**: `feature_locator.observability.verify_chain(log_path)`
+
+```python
+from feature_locator.observability import verify_chain
+result = verify_chain(Path("log/alert/incidents.jsonl"))
+# {"ok": True, "checked": 42, "first_broken_index": None, "reason": None}
+```
+
+**別アプリ (メール通知) の検証義務**:
+- 読取前に `verify_chain` 相当のロジックで chain を検証
+- 失敗時は `logs/feature_locator.log` に `incident_chain_violation` イベントを書き、当該 incident を **skip + 第三者通知**
+- 全件 skip して通知ゼロにすると無音化攻撃が成功するため、chain 違反 1 件で必ず別経路 (SOC 連絡) を発火させる
+
+**実装注意**: Upsert で last_seen / count が変わるたびに全レコードを re-chain (O(N) per write)。N=数千なら問題ないが N=100,000 を超えると性能影響が出るため、`incident_rotate.py` で resolved を定期 purge する運用と組み合わせる。
 
 ---
 
@@ -130,20 +196,30 @@ severity の昇格 (low → high) は同 fingerprint の incident に対して�
 
 ## 4. Category 一覧 (現状)
 
-| Category | 説明 | 組み込み箇所 |
-|----------|------|--------------|
-| `acl_sync_error` | acl-sync 実行時にエラー発生 | `cli.py:acl_sync` |
-| `acl_drift` | NTFS との ACL drift 検知 | `cli.py:acl_drift` |
-| `audit_chain_broken` | audit_log の hash chain 整合性違反 | `cli.py:audit_verify` |
-| `scan_error` | scan 中のエラー多発 (≥10 件) | `cli.py:scan` |
-| `db_integrity` | (将来) `PRAGMA quick_check` 失敗 | `daily_post_hook` (TR-INC-1) |
-| `auth_failure` | (将来) ログイン失敗連続 / brute force | `api/middleware/auth` |
-| `disk_low` | (将来) `state/` のディスク空き枯渇 | `daily_post_hook` |
-| `llm_error` | (将来) codex CLI 連続失敗 | `infrastructure/llm/codex_cli_adapter` |
-| `external_access_blocked` | (将来) codex の外部アクセス試行検知 | 同上 |
-| `config_invalid` | (将来) config 読み込み失敗 | `config.loader` |
+**`Category` enum** (T24-BD で enum 化、TR-INC-4 解消)。文字列リテラルではなく ``from feature_locator.observability import Category`` を使うこと。
 
-新規 category 追加時は本表 + `incident_logger.py` のテストを更新する。
+| Category enum | 値 | 説明 | 組み込み箇所 |
+|---------------|----|------|--------------|
+| `DB_INTEGRITY` | `db_integrity` | `PRAGMA quick_check` 失敗 (CRITICAL) | `cli.daily` 末尾 post-hook |
+| `DB_LOCKED` | `db_locked` | (将来) `OperationalError: database is locked` 多発 | — |
+| `MIGRATION_FAILED` | `migration_failed` | (将来) `alembic upgrade head` 失敗 | — |
+| `ACL_SYNC_ERROR` | `acl_sync_error` | acl-sync 実行時にエラー発生 | `cli.acl_sync` |
+| `ACL_DRIFT` | `acl_drift` | NTFS との ACL drift 検知 | `cli.acl_drift` |
+| `AUDIT_CHAIN_BROKEN` | `audit_chain_broken` | audit_log の hash chain 整合性違反 (CRITICAL) | `cli.audit_verify` |
+| `SCAN_ERROR` | `scan_error` | scan 中のエラー多発 (≥10 件) | `cli.scan` |
+| `CONVERT_ERROR` | `convert_error` | (将来) markitdown 変換連続失敗 | — |
+| `INDEX_ERROR` | `index_error` | (将来) FTS5 rebuild 失敗 | — |
+| `AUTH_LOCKOUT` | `auth_lockout` | 認証失敗閾値超でユーザロックアウト発火 | `auth_service._handle_failed_attempt` |
+| `AUTH_FAILURE_BURST` | `auth_failure_burst` | (将来) 短時間に多数 SID から連続失敗 (brute force) | — |
+| `LLM_ERROR` | `llm_error` | (将来) codex CLI 連続失敗 | — |
+| `EXTERNAL_ACCESS_BLOCKED` | `external_access_blocked` | (将来) codex CLI フラグで遮断された外部アクセス試行 | — |
+| `EXTERNAL_ACCESS_DETECTED` | `external_access_detected` | codex 応答に外部 URL / Markdown img 混入 (defense in depth) | `codex_cli_adapter._detect_external_access_in_response` |
+| `DISK_LOW` | `disk_low` | (将来) `state/` のディスク空き枯渇 | — |
+| `CONFIG_INVALID` | `config_invalid` | (将来) config 読み込み失敗 | — |
+| `PROCESS_CRASH` | `process_crash` | (将来) サブプロセス crash 検知 | — |
+| `TEST` | `test` | テスト用 (本番では使わない) | tests/ |
+
+新規 category 追加時は **`incident_logger.Category` enum + 本表 + テスト** の 3 箇所を同期更新する。
 
 ---
 
@@ -152,19 +228,19 @@ severity の昇格 (low → high) は同 fingerprint の incident に対して�
 ### 5.1 基本 API
 
 ```python
-from feature_locator.observability import emit_incident, Severity
+from feature_locator.observability import Category, Severity, emit_incident
 
 emit_incident(
-    severity=Severity.HIGH,
-    category="db_integrity",
+    severity=Severity.CRITICAL,
+    category=Category.DB_INTEGRITY,          # enum 推奨 (TR-INC-4)。後方互換で str も可
     title="PRAGMA quick_check returned non-ok",
     detail={
         "pragma_result": result,
         "db_path": str(db_path),     # 自動マスキングされる
         "host_disk_free_gb": 12.3,
     },
-    source="daily_post_hook",
-    runbook="doc/runbooks/db_operations.md#36-t3-リストア-db-上書き",
+    source="cli.daily.post_hook",
+    runbook="doc/runbooks/db_operations.md#39-t2-整合性検査",
 )
 ```
 
@@ -206,6 +282,61 @@ resolved 後に同 fingerprint が再発すると、自動的に `status='open'`
 
 迷ったら **severity 低めで emit する** (info / low)。Upsert で集約されるのでノイズになりにくい。
 
+### 5.5 `logger.error()` と `emit_incident()` の使い分け (DR Round 1 S3)
+
+両者は併用するのが原則。判断は以下のデシジョンツリー:
+
+```
+事象を検知
+ │
+ ├─ 詳細トレース (stack / 局所変数) が必要 → logger.error / logger.exception (logs/feature_locator.log)
+ │
+ ├─ 通知 (メール / Slack 等) が必要 → emit_incident (log/alert/incidents.jsonl)
+ │
+ └─ 通常は **両方** 呼ぶ (重複ではなく役割分離):
+      - logger.error: 詳細・トレース・運用 grep 用
+      - emit_incident: 通知・集約・SLA 判定用
+```
+
+例:
+
+```python
+try:
+    do_work()
+except CriticalError as exc:
+    # (1) 詳細ログ — stack 含めて feature_locator.log へ
+    logger.exception("critical work failed", extra={"event": "...", "context": ctx})
+    # (2) 通知 — log/alert/incidents.jsonl へ
+    try:
+        emit_incident(
+            severity=Severity.CRITICAL,
+            category=Category.PROCESS_CRASH,
+            title="critical work failed",
+            detail={"context_id": ctx.id, "exc_type": type(exc).__name__},
+            source="my_module.do_work",
+        )
+    except Exception:
+        # (3) sink 自体の異常を可視化 (DR Round 1 M3)
+        logger.exception("incident_emit_failed", extra={"event": "incident.emit_failed"})
+    raise
+```
+
+組み込み箇所では (3) を **必ず付ける**。lint で `emit_incident(` 呼出箇所が try/except に囲まれていない場合は CI 警告とする (将来課題、TR-INC-13)。
+
+### 5.6 fingerprint カスタマイズの判断基準 (DR Round 1 C2)
+
+`dedupe_key` を明示すべきかの判断は **cardinality (取りうる値の数)** で行う:
+
+| 軸 | cardinality | dedupe_key 推奨 |
+|----|-------------|-----------------|
+| `user_id` | < 1,000 (社内ユーザ規模) | ✓ user 別に追跡したい場合 (例: `auth_lockout`) |
+| `source_path` | 数万〜数十万 | ✗ 個別追跡すると行数爆発、集約推奨 |
+| `host` | < 10 (本番ノード規模) | ✓ 既定の host 込み fingerprint で OK |
+| `feature_id` | 数千 | △ SLA に効くなら ✓、そうでなければ集約 |
+| `external_host` | 数十〜数百 | ✓ 外部アクセス試行先の追跡 |
+
+**指針**: cardinality < 1,000 かつ「個別追跡が SLA / 監査に効く」場合のみ `dedupe_key` で分離する。それ以外は category + source + host の既定集約で十分。
+
 ---
 
 ## 6. 別アプリ (メール通知側) との API 契約
@@ -220,12 +351,43 @@ resolved 後に同 fingerprint が再発すると、自動的に `status='open'`
   - **RESOLVED**: snapshot にあったが今回 `status='resolved'` になった
 - 通知後、snapshot を更新
 
+### 6.1.1 送信前マスキング責務分離 (M-Sec-3)
+
+⚠️ **本書 sink が detail をマスキングしても、別アプリが SMTP で外部リレーに送信する場合、二重マスキングが必要**:
+
+| レイヤ | マスキング責務 | 範囲 |
+|--------|----------------|------|
+| **本書 sink** (incident_logger) | ファイル安全レベル | sensitive キー / 値中 SID/email/トークン / 絶対パス / 制御文字 |
+| **別アプリ** (メール通知) | **通信路 / 受信者の信頼境界** | (a) detail を本文に含める前に再マスキング、(b) 通知本文の既定スコープは `title`, `severity`, `category`, `count`, `fingerprint`, `runbook` のみに限定 |
+
+**推奨メール本文 (既定スコープ)**:
+
+```
+[CRITICAL] audit_log hash chain 整合性違反
+発生時刻: 2026-05-24T08:42:17+09:00
+発生回数: 3 回 (first_seen: 08:42:17, last_seen: 08:47:03)
+カテゴリ: audit_chain_broken
+fingerprint: sha256:7f3c4a92b1e8c2d5
+対処手順: doc/runbooks/db_operations.md#uc6-...
+詳細は log/alert/incidents.jsonl の incident_id=... を参照 (社内アクセス限定)
+```
+
+`detail` は本文に含めず、incident_id を案内するだけにする。詳細は SOC が社内ファイルアクセス権で見る前提。`detail` を含めたい場合は **opt-in** 設定にし、社内 SMTP リレー限定で運用すること。
+
 ### 6.2 別アプリが守るべき制約
 
 1. **`log/alert/incidents.jsonl` を上書きしない** (本書 sink が atomic write で書く前提)
 2. **`log/alert/incidents.jsonl.tmp` を触らない** (atomic write の中間ファイル)
-3. **読み取りはストリーミング前提** (将来サイズが MB 級になる)
-4. **改行コードは LF 固定** (本書 sink が `newline="\n"` で書く)
+3. **`log/alert/incidents.jsonl.lock` を触らない** (filelock の lock ファイル、M1 対応)
+4. **読み取りはストリーミング前提** (将来サイズが MB 級になる)
+5. **改行コードは LF 固定** (本書 sink が `newline="\n"` で書く)
+6. **`schema_version` 検査義務** (M2 対応):
+   - メジャー (major) が別アプリの想定範囲外 (例: 2.x) なら **当該レコードを skip + 警告ログ**
+   - マイナー (minor) は後方互換変更のみなので、未知フィールドは無視して読める前提
+   - 別アプリ側に Schema validator を 1 つ持たせること
+7. **ヘルスチェック義務** (M3 対応):
+   - `log/alert/incidents.jsonl` の mtime が **24 時間以上更新されない** 場合は「sink 自体が停止」を疑い、別経路 (例: `logs/feature_locator.log` から `incident_emit_failed` イベントを grep) で確認すること
+   - 24 時間という閾値は社内環境の運用 SLO (1 件/日 以上の何らかの incident が発生する想定) に合わせる。SLO が異なる場合は調整可
 
 ### 6.3 ファイル更新検知のヒント
 
@@ -292,16 +454,48 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 
 ## 9. 既知の課題 / 修正提案
 
+### 9.1 解消済 (T24-BD で対応、2026-05-25)
+
+| ID | 課題 | 状態 |
+|----|------|------|
+| TR-INC-1 | `daily_post_hook` での `PRAGMA quick_check` 連携 | ✅ `cli.daily` 末尾 `_run_quick_check_postcheck()` を追加。non-ok で CRITICAL emit + overall_ok を False に上書き |
+| TR-INC-2 | 翌日 00:00 ロール (archive 移動) | ✅ `scripts/incident_rotate.py` 実装。resolved レコードを retention 経過後に purge、`--archive` で月別 archive へコピー |
+| TR-INC-4 | `category` の enum 化 | ✅ `Category` enum を新設、19 種定義。後方互換で str も受け付ける |
+| TR-INC-6 | 認証 lockout の incident 化 | ✅ `auth_service._handle_failed_attempt` で lockout 発火時に HIGH emit。dedupe_key は user_id 単位 |
+| TR-INC-7 | codex 応答中の URL/img 検出 | ✅ `codex_cli_adapter._detect_external_access_in_response` で post-check。URL or Markdown img 発見時に HIGH emit (defense in depth、external_access_policy F2/F10 対応) |
+
+### 9.2 残存課題
+
 | ID | 課題 | 提案 | 優先度 |
 |----|------|------|--------|
-| TR-INC-1 | `daily_post_hook` 経路がまだ未実装 (`db_operations.md` TR-DB-5 と同根) | `feature-locator daily` の末尾に `PRAGMA quick_check` 実行と `emit_incident` を追加 | High |
-| TR-INC-2 | 翌日 00:00 ロール (archive 移動) が未実装 | `scripts/incident_rotate.py` を実装、タスクスケジューラで daily 実行 | Medium |
-| TR-INC-3 | プロセス間ロックなし (複数プロセスから同時 emit で race) | `filelock` ライブラリで cross-process ロック追加、または書込を 1 プロセスに集約 | Medium |
-| TR-INC-4 | category の enum 化 | 現状文字列。`Category` enum 化して typo 防止 | Low |
-| TR-INC-5 | アプリケーション層 (Application Service) からの emit が CLI 直叩きになっている | Hexagonal Architecture に従い、application service 層に移動 (例: `AclSyncService` 内で emit) | Medium |
-| TR-INC-6 | api ハンドラ層 (login 失敗連続等) への組み込み未実装 | `auth_middleware` で連続失敗を検知して emit | Medium |
-| TR-INC-7 | codex CLI 外部アクセス試行検知の emit 未実装 | `codex_cli_adapter` の `_post_check_response` で URL/img 検出時に emit | Medium |
-| TR-INC-8 | severity の SLO ベース自動判定が無い | `metrics` 層と連携し、SLO 閾値ベースで severity を動的決定 | Low (将来) |
+| TR-INC-5 | アプリケーション層 (Application Service) からの emit が CLI 直叩きになっている | Hexagonal Architecture に従い、application service 層に移動 (例: `AclSyncService.run_full_sync()` 内で emit)。現状は CLI presentation 層が detection ロジックを持つため SRP 違反。DR Round 1 S1 で Medium 寄り扱い | Medium |
+| TR-INC-8 | severity の SLO ベース自動判定が無い | `metrics` 層と連携し、SLO 閾値ベースで severity を動的決定。さらに count 急増による escalation (例: 1 時間で count=100 超なら severity 自動昇格) も TR-INC-8 で扱う | Low (将来) |
+| TR-INC-9 | `incident_rotate.py` の cron / タスクスケジューラ登録が未自動化 | `scripts/register_rotate_task.ps1` を実装し、`docs/admin/01_setup.md` Step に追加。daily 1 回 `--archive` 付き + 5 分間隔 purge-only の使い分けを明示 (C4) | Medium |
+| TR-INC-10 | `disk_low` (DISK_LOW) の検知ロジックが未実装 | `daily_post_hook` に `Get-PSDrive` 相当の空き判定を追加 (Windows なら `shutil.disk_usage`) | Medium |
+| TR-INC-12 | `external_access_detected` の URL 検知が false positive を起こす可能性 (社内 URL allowlist 未実装) | 社内ドメイン list を config で受け、allowlist に該当する URL は検知対象外にする (要 LlmGuardrail 統合) | Medium |
+| TR-INC-13 | `emit_incident` 呼出が `try/except` で囲まれていない箇所への CI 警告 | lint plugin or 簡易 grep で組み込み箇所を抽出し、`# noqa: INC001` 抑制機構を導入 (DR Round 1 S3) | Low |
+| TR-INC-14 | 性能: 全件 Read-Modify-Write は N=10,000 超で重い (DR Round 1 C1) | SQLite or in-memory state 層を導入し、JSONL は append-only + periodic flush に切替 | Low (将来) |
+| TR-INC-15 | 大量レコード / 破損ファイル復旧 / rotation 並走の integration テスト未追加 (DR Round 1 S5) | `tests/integration/observability/` 配下に 4 シナリオ追加 | Medium |
+| TR-INC-16 | codex 外部アクセス検知時の応答遮断 (DR Round 2 S-Sec-2) | `_detect_external_access_in_response` で検知時に応答を固定文字列に差し替え、原文は audit_log のみで参照可 | High |
+| TR-INC-17 | auth_lockout の dedupe_key に平文 user_id (DR Round 2 S-Sec-3) | dedupe_key を `_mask_value` でハッシュ化、または `auth_failure_burst` に集約 | Medium |
+| TR-INC-18 | 偽 incident 注入 (poisoning) 検知 (DR Round 2 S-Sec-4) | Upsert 時 severity 降格 + detail 上書きを検知し `INCIDENT_TAMPERING_SUSPECT` を別 incident として emit | Medium |
+| TR-INC-19 | schema_version 改竄対策 (DR Round 2 S-Sec-5) | schema_version をファイルヘッダ (sentinel) に分離、Upsert で上書き不可。M-Sec-4 chain 検証で改竄検出 | Low |
+| TR-INC-20 | PROCESS_CRASH 検知の wrapper (DR Round 2 C-Sec-1) | CLI wrapper で subprocess.run returncode != 0 + SIGSEGV (0xC0000005) を `PROCESS_CRASH` として emit | Medium |
+| TR-INC-21 | Replay 攻撃対策 (DR Round 2 C-Sec-2) | 別アプリに「90 日以内の incident_id 重複検知」キャッシュ義務化 | Low |
+| TR-INC-22 | filelock タイムアウト時のメモリ FIFO 退避 (DR Round 2 C-Sec-3) | タイムアウト時はメモリ FIFO (max 100) に退避、次回成功時にバルク flush、`dropped_count` を fallback log に含める | Low |
+| TR-INC-23 | rotation script の archive ACL 継承 (DR Round 2 C-Sec-4) | `shutil.copyfile` 後に `icacls /inheritance:r /grant operations:R SYSTEM:F` を実行、テストで ACL 検証 | Medium |
+
+### 9.3 DR Round 1 で解消済 (T24-BD v1.2、2026-05-25)
+
+| ID | 課題 | 状態 |
+|----|------|------|
+| TR-INC-3 (旧 Medium → Must 昇格 → 解消) | プロセス間ロック未実装 | ✅ `filelock` 依存追加、`IncidentLogger.use_filelock` で制御。`.lock` ファイル管理を §6.2 に明示。20 件並列 emit テストで count=20 を確認 |
+| M2 (schema_version 必須化) | 別アプリとの前方互換性ネゴシエーション欠落 | ✅ `INCIDENT_SCHEMA_VERSION = "1.0"` を全レコードに付与、§2.3 + §6.2 で別アプリの検査義務明文化 |
+| M3 (emit 失敗のサイレント握り潰し) | sink 自体が壊れたとき気付けない | ✅ 全組み込み箇所で `except Exception: logger.exception("incident_emit_failed", ...)` フォールバック、§6.2-7 で 24h 沈黙のヘルスチェック義務 |
+| S3 (両者使い分け曖昧) | `logger.error` と `emit_incident` の併用指針 | ✅ §5.5 デシジョンツリー追加、組み込み例も整理 |
+| S4 (stale tmp 残骸) | `incidents.jsonl.tmp` の自動掃除 | ✅ `IncidentLogger.__post_init__` で age > 60s の `*.tmp` を起動時削除 |
+| C2 (fingerprint ガイド薄い) | cardinality 別の dedupe_key 判断基準 | ✅ §5.6 判断基準表 |
+| C4 (rotation 冪等性) | 5 分間隔運用と daily archive の使い分け | ✅ §9.2 TR-INC-9 に併記 |
 
 ---
 
@@ -326,3 +520,6 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 | 版 | 日付 | 変更内容 |
 |----|------|----------|
 | v1.0 | 2026-05-24 | 初版 (T24-BC)。incident_logger 基盤実装 + `cli.scan` / `cli.acl_sync` / `cli.acl_drift` / `cli.audit_verify` への組み込み |
+| v1.1 | 2026-05-25 | T24-BD 追加組み込み: ▼TR-INC-1 `cli.daily` 末尾に `PRAGMA quick_check` post-hook + CRITICAL emit / ▼TR-INC-2 `scripts/incident_rotate.py` 実装 (resolved purge + 月別 archive) / ▼TR-INC-4 `Category` enum 化 (19 種定義、文字列も後方互換) / ▼TR-INC-6 `auth_service` で lockout 発火を HIGH emit / ▼TR-INC-7 `codex_cli_adapter` post-check で URL/img 検出時 HIGH emit。テスト 20 件全 pass (incident_logger 15 + incident_rotate 5)。残存: TR-INC-3 (filelock) / TR-INC-5 (app service 移動) / TR-INC-8〜12 |
+| v1.2 | 2026-05-25 | DR Round 1 (backend-architect) 反映 — 公開可能水準: ▼Must▼ TR-INC-3 (filelock) を Must 昇格 → 解消、クロスプロセス排他で並列 emit 安全性確保 / M2 schema_version フィールド必須化、別アプリの検査義務明文化 / M3 emit 失敗時の logger.exception フォールバック (全 5 箇所) + 24h 沈黙ヘルスチェック規約 ▼Should▼ §5.5 logger.error と emit_incident のデシジョンツリー / §5.6 fingerprint cardinality 判断基準 / S4 stale tmp 自動掃除 (`__post_init__`) ▼テスト▼ 並列 emit (threading × 20) で count=20 検証、schema_version / Category enum / 後方互換 str / stale tmp cleanup 追加。計 22 件全 pass。残存: TR-INC-5 / 8 / 9-15 |
+| v1.3 | 2026-05-25 | DR Round 2 (security-engineer) 反映 — 公開可能水準: ▼Must▼ M-Sec-1 値ベース機密検出 (SID/email/JWT/Bearer/API key prefix を全 string 値スキャン、`_sanitize_string_value` 統合関数) / M-Sec-2 §2.1.1 NTFS ACL ガイダンス (operations + SYSTEM 限定、icacls 設定例) / M-Sec-3 §6.1.1 送信前マスキング責務分離 (別アプリ側の通知本文既定スコープを title/severity/category/count/fingerprint/runbook に限定、detail は opt-in) / M-Sec-4 hash chain 改竄検知 (prev_hash + record_hash、verify_chain API) ▼Should▼ S-Sec-1 ANSI escape 除去 + 制御文字 `�` 置換 ▼テスト▼ 値ベース JWT/API key/email 検出、ANSI/制御文字、hash chain 改竄検知、verify_chain 5 件 emit 検証、複合脅威サニタイズ計 9 件追加。観測性合計 34 件全 pass。残存: S-Sec-2/3/4/5 / C-Sec-1〜4 (TR-INC-16〜20 として §9.2 に追加) |

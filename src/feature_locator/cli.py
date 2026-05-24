@@ -526,6 +526,27 @@ def scan(config: Path = typer.Option(..., "--config", "-c")) -> None:
         )
     )
 
+    # T24-BC: scan エラーが閾値超で incident 昇格
+    error_count = len(report.errors)
+    if error_count >= 10:
+        from feature_locator.observability import Severity, emit_incident
+        emit_incident(
+            severity=Severity.HIGH if error_count >= 100 else Severity.MEDIUM,
+            category="scan_error",
+            title=f"scan で {error_count} 件のエラー発生",
+            detail={
+                "run_id": report.run_id,
+                "error_count": error_count,
+                "added": report.added,
+                "modified": report.modified,
+                "deleted": report.deleted,
+                "roots_scanned": report.roots_scanned,
+                "first_errors": [str(e) for e in report.errors[:5]],
+            },
+            source="cli.scan",
+            runbook="doc/runbooks/target_roots_change.md#61-典型エラー",
+        )
+
 
 @app.command("convert")
 def convert(config: Path = typer.Option(..., "--config", "-c")) -> None:
@@ -2035,6 +2056,24 @@ def acl_sync(
         )
     )
 
+    # T24-BC: errors > 0 を incident に昇格
+    error_count = len(result.sync.errors)
+    if error_count > 0:
+        from feature_locator.observability import Severity, emit_incident
+        emit_incident(
+            severity=Severity.HIGH if error_count >= 5 else Severity.MEDIUM,
+            category="acl_sync_error",
+            title=f"acl-sync で {error_count} 件のエラー発生",
+            detail={
+                "error_count": error_count,
+                "files_synced": result.sync.files_synced,
+                "ace_inserted": result.sync.ace_inserted,
+                "first_errors": [str(e) for e in result.sync.errors[:5]],
+            },
+            source="cli.acl_sync",
+            runbook="doc/runbooks/acl_sync.md#63-acl-sync-実行時の典型エラー",
+        )
+
 
 @app.command("acl-verify")
 def acl_verify(
@@ -2088,6 +2127,22 @@ def acl_drift(
         )
     )
 
+    # T24-BC: drift 検知を incident に昇格
+    if drifted:
+        from feature_locator.observability import Severity, emit_incident
+        emit_incident(
+            severity=Severity.MEDIUM if len(drifted) < 10 else Severity.HIGH,
+            category="acl_drift",
+            title=f"NTFS ACL drift {len(drifted)} 件検知",
+            detail={
+                "checked": len(files),
+                "drifted_count": len(drifted),
+                "sample_paths": drifted[:5],
+            },
+            source="cli.acl_drift",
+            runbook="doc/runbooks/acl_sync.md#44-drift-ntfs-との乖離-検知",
+        )
+
 
 # -----------------------------------------------------------------------------
 # Hardening / Audit 系 (T16 Phase 9c)
@@ -2127,6 +2182,20 @@ def audit_verify(
         logger.error("audit chain integrity violation", extra={
             "first_broken": result.first_broken_audit_id,
         })
+        # T24-BC: audit chain 切断は CRITICAL incident
+        from feature_locator.observability import Severity, emit_incident
+        emit_incident(
+            severity=Severity.CRITICAL,
+            category="audit_chain_broken",
+            title="audit_log hash chain 整合性違反",
+            detail={
+                "checked_rows": result.checked_rows,
+                "first_broken_audit_id": result.first_broken_audit_id,
+                "error_message": result.error_message,
+            },
+            source="cli.audit_verify",
+            runbook="doc/runbooks/db_operations.md#uc6-t1-audit_log-の-hash-chain-検証",
+        )
         raise typer.Exit(code=2)
 
 

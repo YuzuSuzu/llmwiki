@@ -63,6 +63,10 @@ backup/
 # Logs (logging.md: TimedRotatingFileHandler 出力先)
 logs/
 
+# Incident alert sink (T24-BC, log/alert/incidents.jsonl)
+# 別アプリ (メール通知) が監視するフォルダ。コミット対象外
+log/
+
 # Spike / benchmark results
 spike_results/
 benchmark_results/

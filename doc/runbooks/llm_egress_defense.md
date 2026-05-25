@@ -78,11 +78,85 @@ Feature Locator は LLM 連携時に「許可リスト外の送出先」をブ�
    - L1 を一時無効化 → L2 で起動拒否されることを確認 (RuntimeError + audit_log の `app_startup_failed`)。
    - L2 を一時バイパス (テスト用 Adapter) → L1 で TCP 拒否されることを確認 (`Get-NetFirewallSecurityFilter` の deny カウントが増える)。
 
-## 5. 関連参照
+## 5. LLM mode 別の使い方 (T24-BY 追記)
+
+`config.yaml` の `llm.mode` で挙動を切替える。本番では egress 防御 (L1/L2) が
+有効な mode を選ぶこと。各 mode の概要:
+
+| mode | egress 先 | 用途 | 必要設定 | デフォルト |
+|------|----------|------|----------|----------|
+| `external` | なし | サーバ側 LLM 呼出禁止 (AC-05a)。Codex CLI をユーザが別途使う | なし | - |
+| `embedded` | Azure OpenAI tenant | 本番 (NFR-S-02 / L1+L2 防御済) | `FL_AZURE_OPENAI_ENDPOINT` / `FL_AZURE_OPENAI_API_KEY` | - |
+| `codex_cli` | OpenAI 経由 | 開発 / PoC (PC ローカル codex CLI 経由) | `codex` バイナリ PATH + `codex login` | ✅ |
+| `openai_api` | `api.openai.com` | 開発 / PoC で codex CLI が指示遵守しない場合の代替 (T24-BY) | `FL_OPENAI_API_KEY` | - |
+| `none` | なし | LLM 機能停止 (テスト / メンテナンス) | なし | - |
+
+### 5.1 OpenAI API mode への切替 (T24-BY)
+
+codex CLI が prompt 内 `# 検索結果` セクションを誤認識して要約 (`=== SUMMARY ===`)
+を生成しないケースの代替経路。OpenAI 公式 API (`api.openai.com`) を直接叩く
+ことで JSON モードによる構造化応答を強制し、Hybrid Composition の要約セクションを
+信頼性高く生成する。
+
+**有効化手順:**
+
+1. `.env` (gitignore 済) に API key を追加:
+   ```
+   FL_OPENAI_API_KEY=sk-xxxx...
+   ```
+   - 環境変数名は `config.yaml` の `llm.openai_api_key_env` で変更可能
+   - **`.env` は絶対に commit しないこと** (CLAUDE.md / .gitignore で多重防御済)
+
+2. `state/config.yaml` で mode を切替え:
+   ```yaml
+   llm:
+     mode: "openai_api"          # codex_cli → openai_api に変更
+     openai_model: "gpt-4o-mini" # オプション (デフォルト gpt-4o-mini)
+   ```
+
+3. サーバ再起動:
+   ```powershell
+   # 既存プロセス停止 (PID は netstat で取得)
+   netstat -ano | Select-String ":8443"
+   Stop-Process -Id <PID> -Force
+
+   # 起動
+   .venv\Scripts\python.exe -m feature_locator.cli serve --host 127.0.0.1 --port 8443
+   ```
+
+4. 動作確認:
+   - ブラウザで `http://127.0.0.1:8443/ask` を開き、質問を送信
+   - 応答に `## DB内情報` + `## Codex cli情報` の両セクションが表示され、
+     各 hit に「要約:」行が追加されれば成功
+   - 失敗時はログに `openai api http error` / `OpenAI API HTTP 401` などが出る
+
+**デフォルトに戻す方法:**
+
+- `state/config.yaml` の `llm.mode` を `codex_cli` (または `external`) に戻して再起動。
+- `.env` の `FL_OPENAI_API_KEY` を削除しても codex_cli mode なら影響なし。
+
+**セキュリティ:**
+
+- egress 先は `api.openai.com` (port 443) のみ。adapter 内 `_validate_url` で
+  scheme=https / host=api.openai.com / userinfo 禁止を厳格検証 (T24-BY)。
+- 本 mode は **OpenAI に外部送信** するため、社内機密データを target_roots に
+  含めた状態での使用は禁止 (NFR-S-02 違反)。PoC / 検証用途のみ。
+- 本番展開時は `embedded` (Azure OpenAI) に切替えること。
+- API key は環境変数経由のみ受付 (config に直書き不可)。
+- kill-switch (`config.safety.external_send_disabled`) は T24-BW で実装予定。
+
+### 5.2 mode 切替時の audit log
+
+- `audit_log.action='ask'` の `metadata.model` に実モデル名 (`gpt-4o-mini` 等) が記録される。
+- mode 切替後は数件のテスト呼出で `metadata.model` が期待値か確認すること。
+
+## 6. 関連参照
 
 - `doc/output/01_requirements.md` v1.0 NFR-S-02 / NFR-S-14
 - `doc/output/04_architecture.md` § LLM 連携防御
 - `doc/output/22_acceptance_criteria_matrix.md` AC-05a / AC-05b
 - `src/feature_locator/infrastructure/llm/azure_openai_adapter.py` (`_validate_endpoint_url`)
+- `src/feature_locator/infrastructure/llm/openai_api_adapter.py` (`_validate_url`, T24-BY)
+- `src/feature_locator/infrastructure/llm/codex_cli_adapter.py` (T24-AD)
 - `src/feature_locator/application/hardening_service.py` (`WfpPreflightCheck`)
 - `scripts/configure_wfp.ps1`

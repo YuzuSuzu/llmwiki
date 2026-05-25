@@ -38,11 +38,10 @@ from __future__ import annotations
 
 import logging
 import shutil
-import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -51,6 +50,9 @@ from prometheus_client import (
     Gauge,
     generate_latest,
 )
+
+if TYPE_CHECKING:
+    from feature_locator.domain.ports.metrics_source import MetricsSourcePort
 
 logger = logging.getLogger(__name__)
 
@@ -211,81 +213,38 @@ _cache: _MetricsCache = _MetricsCache()
 # ============================================================
 
 
-def _collect_db_metrics(db_path: Path) -> None:
-    """DB ファイル + テーブル件数の集計。
+def _collect_db_metrics_from_source(source: "MetricsSourcePort") -> None:
+    """DB ファイル + テーブル件数を ``MetricsSourcePort`` 経由で集計 (T24-BK-c / TR-DB-17)。
 
-    ``sqlite3`` の read-only コネクションを使い、メイン DB の write を妨げない。
-    集計失敗時は例外を握りつぶし、メトリクスは前回値のまま (or 0)。
+    SQLite 直接接続は ``infrastructure/observability/sqlite_metrics_source.py``
+    に分離した。observability 層は port のみに依存する Hexagonal 構造。
     """
     try:
-        if db_path.exists():
-            _metric_db_file_bytes.set(db_path.stat().st_size)
-        wal_path = db_path.with_suffix(db_path.suffix + "-wal")
-        if wal_path.exists():
-            _metric_wal_file_bytes.set(wal_path.stat().st_size)
-        else:
-            _metric_wal_file_bytes.set(0)
-    except OSError as exc:
-        logger.warning("metrics: db file stat failed", extra={"error": str(exc)})
+        sizes = source.get_db_file_sizes()
+        _metric_db_file_bytes.set(sizes.db_file_bytes)
+        _metric_wal_file_bytes.set(sizes.wal_file_bytes)
+        _metric_body_fts_bytes.set(sizes.body_fts_bytes)
+    except Exception as exc:
+        logger.warning("metrics: db sizes failed", extra={"error": str(exc)})
         _metric_collect_errors.labels(collector="db_file_stat").inc()
 
-    if not db_path.exists():
-        return
+    try:
+        counts = source.get_table_counts()
+        _metric_files_active.set(counts.files_active)
+        _metric_files_deleted.set(counts.files_deleted)
+        _metric_file_acls_rows.set(counts.file_acls)
+        _metric_feature_acls_rows.set(counts.feature_acls)
+        _metric_acl_cache_rows.set(counts.acl_cache)
+    except Exception as exc:
+        logger.warning("metrics: table counts failed", extra={"error": str(exc)})
+        _metric_collect_errors.labels(collector="db_query").inc()
 
     try:
-        # uri モードで read-only を強制 (BUSY を避ける目的だが、念のため)
-        conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro", uri=True, timeout=5.0
-        )
-        try:
-            # S2 (DR Round 1): scrape 性能のため query_only + cache_size + temp_store を最適化
-            conn.execute("PRAGMA query_only = ON")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA cache_size = -20000")  # 20 MB
-            conn.execute("PRAGMA temp_store = MEMORY")
-
-            def _count(sql: str) -> int:
-                try:
-                    row = conn.execute(sql).fetchone()
-                    return int(row[0]) if row else 0
-                except sqlite3.Error:
-                    return 0
-
-            _metric_files_active.set(
-                _count("SELECT count(*) FROM files WHERE status='active'")
-            )
-            _metric_files_deleted.set(
-                _count("SELECT count(*) FROM files WHERE status='deleted'")
-            )
-            _metric_file_acls_rows.set(_count("SELECT count(*) FROM file_acls"))
-            _metric_feature_acls_rows.set(_count("SELECT count(*) FROM feature_acls"))
-            acl_cache_count = _count("SELECT count(*) FROM acl_cache")
-            _metric_acl_cache_rows.set(acl_cache_count)
-
-            # body_fts のサイズは dbstat 経由 (使えなければ 0)
-            try:
-                row = conn.execute(
-                    "SELECT SUM(pgsize) FROM dbstat WHERE name LIKE 'body_fts%'"
-                ).fetchone()
-                _metric_body_fts_bytes.set(int(row[0]) if row and row[0] else 0)
-            except sqlite3.Error:
-                _metric_body_fts_bytes.set(0)
-
-            # audit_log の最新タイムスタンプ
-            try:
-                row = conn.execute(
-                    "SELECT MAX(strftime('%s', ts)) FROM audit_log"
-                ).fetchone()
-                if row and row[0]:
-                    _metric_audit_log_last_ts.set(float(row[0]))
-            except sqlite3.Error:
-                pass
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        logger.warning(
-            "metrics: db query failed", extra={"error": str(exc), "db_path": str(db_path)}
-        )
+        last_ts = source.get_audit_log_last_ts()
+        if last_ts is not None:
+            _metric_audit_log_last_ts.set(last_ts)
+    except Exception as exc:
+        logger.warning("metrics: audit last ts failed", extra={"error": str(exc)})
         _metric_collect_errors.labels(collector="db_query").inc()
 
 
@@ -356,13 +315,17 @@ def collect_all(
     *,
     db_path: Path | None = None,
     incident_log_path: Path | None = None,
+    metrics_source: "MetricsSourcePort | None" = None,
     force: bool = False,
 ) -> None:
     """全メトリクスを集計する (TTL を尊重)。
 
     Args:
-        db_path: SQLite ファイルパス (既定 ``state/index.db``)
+        db_path: SQLite ファイルパス (既定 ``state/index.db``)。
+                 ``metrics_source`` が指定されていれば無視される
         incident_log_path: incident JSONL パス (既定 ``log/alert/incidents.jsonl``)
+        metrics_source: ``MetricsSourcePort`` 実装 (省略時は ``SqliteMetricsSource``)。
+                        テストでは ``FakeMetricsSource`` を注入可能 (TR-DB-17)
         force: True なら TTL 無視で即時集計
 
     Notes:
@@ -377,7 +340,14 @@ def collect_all(
     db = db_path if db_path else Path("state/index.db")
     inc = incident_log_path if incident_log_path else Path("log/alert/incidents.jsonl")
 
-    _collect_db_metrics(db)
+    # T24-BK-c (TR-DB-17): port 経由で SQLite 集計、observability から直接接続しない
+    if metrics_source is None:
+        from feature_locator.infrastructure.observability.sqlite_metrics_source import (
+            SqliteMetricsSource,
+        )
+        metrics_source = SqliteMetricsSource(db)
+
+    _collect_db_metrics_from_source(metrics_source)
     _collect_disk_metrics(db)
     _collect_incident_metrics(inc)
     # M1 (DR Round 1): _collect_l1_l2_divergence は TR-DB-9 完了まで呼ばない

@@ -298,8 +298,22 @@ flowchart LR
 
 ## 制作物リスト (本ファイルと併せて出力)
 
-| ファイル | 用途 |
-|---------|------|
-| `01_progress_report_outline.md` (本ファイル) | スライド構成案 + 不足情報 + 想定 Q&A |
-| `02_gemini_canvas_prompt.md` | Gemini Canvas に貼り付ける完成プロンプト + 詳細素材 |
-| `03_appendix_facts.md` | スライド本編と Appendix の事実集 (Gemini が参照する根拠) |
+| ファイル | 用途 | 主軸 |
+|---------|------|------|
+| `01_progress_report_outline.md` (本ファイル) | スライド構成案 + 不足情報 + 想定 Q&A | **業務価値 (So What)** |
+| `02_gemini_canvas_prompt.md` | Gemini Canvas に貼り付ける完成プロンプト + 詳細素材 | Canvas 入力 |
+| `03_appendix_facts.md` | スライド本編と Appendix の事実集 (Gemini が参照する根拠) | 数値・引用根拠 |
+| `04_technical_deepdive.md` | **技術深掘り版** 12 スライド (How / Why 中心) | **技術詳細 (Q&A バックアップ)** |
+| `05_pipeline_walkthrough.md` | **E2E パイプライン解剖** 10 スライド (7 phase の流れ) | **データフロー (実行順序)** |
+
+### 04 と本ファイルの使い分け
+
+| 場面 | 使うファイル |
+|------|------------|
+| 上司への通常プレゼン (15-20 分) | 01 + 02 (Canvas で生成) |
+| 技術質問が想定される追加聴衆 (CTO / SRE 等) | 01 → Appendix で 04 を接続 |
+| Q&A 中に技術深掘り質問が来た時 | 04 のスライド 3-12 を該当ページのみ抜粋 |
+| 設計レビュー会で背景説明 | 04 単独 (本編 12 枚) |
+| 「実装の流れ」を時系列で説明したいとき | 05 (フォルダ探索 → 中身把握 → DB 登録 → 検索 → 調査 → AI → 出力) |
+
+04 は **「課題 → 構成 → なぜ実現できたか」** の 3 パート構成で各スライドが揃っており、Hexagonal Architecture / FTS5 trigram / ACL 3 層キャッシュ / incident logging / 外部アクセス 4 段防御 / hash chain / テスト戦略 を網羅。01 では 1-2 行で触れる技術項目を、04 では各 1 スライドで掘り下げる。

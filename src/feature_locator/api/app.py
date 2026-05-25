@@ -53,6 +53,7 @@ from feature_locator.api.handlers import (
 from feature_locator.api.middleware.acl_middleware import AclMiddleware
 from feature_locator.api.middleware.audit_middleware import AuditMiddleware
 from feature_locator.api.middleware.auth_middleware import AuthMiddleware
+from feature_locator.api.middleware.metrics_acl_middleware import MetricsAclMiddleware
 from feature_locator.api.middleware.obo_middleware import OboMiddleware
 from feature_locator.api.middleware.rate_limit_middleware import RateLimitMiddleware
 from feature_locator.api.rate_limit import RateLimiter
@@ -307,7 +308,11 @@ def create_app(
     app.state.container = container
 
     # middleware 登録 (add_middleware は最後に追加したものが「最外側」になる)
+    # T24-BK-b: MetricsAclMiddleware は最外側に近い位置で /metrics への IP 制限
+    # を強制する (AuthMiddleware が /metrics を PUBLIC_PATHS で通すため、
+    # 認証なし path の IP 制限が必要)
     app.add_middleware(AuthMiddleware)
+    app.add_middleware(MetricsAclMiddleware)
     app.add_middleware(OboMiddleware)
     app.add_middleware(AclMiddleware)
     app.add_middleware(RateLimitMiddleware)

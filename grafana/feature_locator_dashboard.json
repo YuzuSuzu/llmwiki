@@ -199,6 +199,39 @@
       "title": "audit chain verifications (rate/h)",
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 45},
       "targets": [{"expr": "rate(fl_audit_chain_verified_count_total[1h]) * 3600", "legendFormat": "verifies/h", "refId": "A"}]
+    },
+    {
+      "id": 50,
+      "type": "row",
+      "title": "HTTP Request Latency (TR-DB-10)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 53},
+      "collapsed": false
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "Request rate by route (req/s)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 54},
+      "targets": [{"expr": "sum(rate(fl_http_requests_total[5m])) by (route)", "legendFormat": "{{route}}", "refId": "A"}]
+    },
+    {
+      "id": 52,
+      "type": "timeseries",
+      "title": "p95 latency by route (seconds)",
+      "description": "SLO 監視: /search や /ask の p95 が想定上限を超えていないか",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 54},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum(rate(fl_http_request_duration_seconds_bucket[5m])) by (le, route))", "legendFormat": "{{route}} p95", "refId": "A"}
+      ]
+    },
+    {
+      "id": 53,
+      "type": "timeseries",
+      "title": "Error rate (4xx + 5xx)",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 62},
+      "targets": [
+        {"expr": "sum(rate(fl_http_requests_total{status_class=~\"4xx|5xx\"}[5m])) by (route, status_class)", "legendFormat": "{{route}} {{status_class}}", "refId": "A"}
+      ]
     }
   ]
 }

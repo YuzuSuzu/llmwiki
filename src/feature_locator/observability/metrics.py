@@ -48,6 +48,7 @@ from prometheus_client import (
     CollectorRegistry,
     Counter,
     Gauge,
+    Histogram,
     generate_latest,
 )
 
@@ -170,6 +171,52 @@ _metric_collect_errors = Counter(
     labelnames=("collector",),
     registry=REGISTRY,
 )
+
+# --- HTTP Request Histogram (T24-BL / TR-DB-10) ---
+# 各 API ハンドラの所要時間を p50/p95/p99 で観測可能にする。
+# bucket は SLO に応じた範囲設定 (ms 単位: 5/10/25/50/100/250/500/1000/2500/5000/10000)。
+HTTP_REQUEST_BUCKETS: tuple[float, ...] = (
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+)
+_metric_http_request_duration = Histogram(
+    "fl_http_request_duration_seconds",
+    "HTTP request latency in seconds (per route, method, status_class)",
+    labelnames=("route", "method", "status_class"),
+    buckets=HTTP_REQUEST_BUCKETS,
+    registry=REGISTRY,
+)
+_metric_http_requests_total = Counter(
+    "fl_http_requests",
+    "Total HTTP requests served (per route, method, status_class)",
+    labelnames=("route", "method", "status_class"),
+    registry=REGISTRY,
+)
+
+
+def observe_http_request(
+    *, route: str, method: str, status_code: int, duration_sec: float
+) -> None:
+    """HTTP リクエスト 1 件の所要時間とカウントを記録する (TR-DB-10)。
+
+    Args:
+        route: route テンプレート (例: ``/search`` or ``/api/v1/users/{user_id}``)。
+            実 URL ではなく **テンプレート化された path** を渡すこと。
+            URL 直書きにすると cardinality 爆発のため。
+        method: HTTP メソッド (``GET``/``POST``/...)
+        status_code: 200, 404, 500 等
+        duration_sec: 所要秒
+
+    Notes:
+        本関数は middleware (``MetricsTimingMiddleware``) から呼ばれる想定。
+        Application 層 / Domain 層から直接呼ばないこと (層責務違反)。
+    """
+    status_class = f"{status_code // 100}xx"
+    _metric_http_request_duration.labels(
+        route=route, method=method, status_class=status_class
+    ).observe(duration_sec)
+    _metric_http_requests_total.labels(
+        route=route, method=method, status_class=status_class
+    ).inc()
 
 
 # ============================================================
@@ -375,8 +422,10 @@ def increment_audit_chain_verified() -> None:
 
 __all__ = [
     "REGISTRY",
+    "HTTP_REQUEST_BUCKETS",
     "collect_all",
     "render_latest",
     "increment_emit_failed",
     "increment_audit_chain_verified",
+    "observe_http_request",
 ]

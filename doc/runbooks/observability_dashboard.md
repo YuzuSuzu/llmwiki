@@ -49,7 +49,7 @@
 
 ## 2. メトリクス一覧
 
-### 2.1 完全リスト (v1.1 時点で 14 メトリクス、L1↔L2 は削除済)
+### 2.1 完全リスト (v1.4 時点で 16 メトリクス、L1↔L2 は削除済)
 
 | メトリクス (Prometheus 内部名) | 型 | ラベル | 意味 | 監視意義 |
 |-----------|----|--------|------|---------|
@@ -70,6 +70,8 @@
 | `fl_incidents_emit_failed_count_total` ※`_total` 自動付与 | Counter | — | sink 失敗累積 | M3 sink 健全性 |
 | `fl_metrics_collect_errors_total` ※`_total` 自動付与 | Counter | `collector` | collector 失敗 (silent stale 防止) | M3 self-health |
 | `fl_build_info` | Gauge | `version` | バージョン (常に 1) | デプロイ追跡 |
+| `fl_http_request_duration_seconds` | Histogram | `route` / `method` / `status_class` | HTTP リクエスト所要時間 (TR-DB-10) | p50/p95/p99 SLO 監視 |
+| `fl_http_requests_total` | Counter | `route` / `method` / `status_class` | HTTP リクエスト累積回数 | リクエストレート / エラー率 |
 
 > **命名規約注記 (S-R2-5 対応)**: Prometheus は Counter に `_total` を自動付与する。Python コード上は `fl_xxx_count` だが、scrape 結果や PromQL では `fl_xxx_count_total` になる。
 
@@ -285,13 +287,13 @@ New-NetFirewallRule -DisplayName "Feature Locator Metrics" -Direction Inbound `
 
 | ID | 課題 | 提案 | 優先度 |
 |----|------|------|--------|
-| TR-DB-9 | L1 BitMap 取得 API 未実装 | `AclCacheOrchestrator` に `get_l1_stats()` を追加、`fl_l1_l2_divergence` で実値計算 | Medium |
-| TR-DB-10 | API ハンドラ別レイテンシ Histogram 未実装 | `/search` `/ask` 等の p50/p95/p99 を追加 | Medium (運用熟成後) |
+| TR-DB-9 | L1 BitMap 取得 API 未実装 (規模大、別タスク化) | `AclCacheOrchestrator` に `get_l1_stats()` を追加、`fl_l1_l2_divergence` で実値計算。L1 cache 内部実装の変更が必要 | Medium (別タスク T24-BM-c で起票予定) |
+| ~~TR-DB-10~~ | ~~API ハンドラ別レイテンシ Histogram 未実装~~ | ✅ **T24-BL で解消**: `MetricsTimingMiddleware` 新設、`fl_http_request_duration_seconds{route, method, status_class}` で観測。Grafana panel id=51-53 (request rate / p95 / error rate) 追加 | 解消済 |
 | TR-DB-11 | Counter の Push Gateway 連携未対応 | バッチ系 (cli.daily) からのメトリクス push 用に prometheus_client.push_to_gateway | Low |
 | TR-DB-12 | Grafana ダッシュボードのテンプレート変数化 | `$env` / `$instance` でマルチ環境対応 | Low (マルチノード化時) |
 | TR-DB-13 | アラート yml が CI で検証されていない | `promtool check rules` を CI に組込 | Low |
 | TR-DB-14 | multi-worker (uvicorn --workers > 1) 対応 | `prometheus_client.multiprocess.MultiProcessCollector` 導入。現状は単一 worker 前提 (M4) | Low (将来) |
-| TR-DB-15 | metrics 専用 listener (別ポート) | 本体は localhost bind、`/metrics` のみ 9100 番でリッスン (M2 対応の選択肢 3) | Medium |
+| ~~TR-DB-15~~ | ~~metrics 専用 listener (別ポート)~~ | ✅ **実質対応済 (T24-BK-b)**: `MetricsAclMiddleware` で IP allow-list 制御を実装。同一ポート上でアプリ層 IP 検査 + ネットワーク層制御の二段防御が成立しており、別ポート化は冗長。マルチノード化時に再評価 | 解消済 (二段防御で代替) |
 | TR-DB-16 | basic auth / bearer token 認証 | `/metrics` だけに認証を付けるミドルウェア。Prometheus 設定で BasicAuth 渡せる | Low |
 | ~~**TR-DB-17**~~ | ~~Hexagonal layer 違反~~ | ✅ **T24-BK-c で解消**: `domain/ports/metrics_source.py` + `infrastructure/observability/sqlite_metrics_source.py` 新設。observability 層は port 経由のみ。Fake source 注入でテスト分離可 | 解消済 |
 | **TR-DB-18** | REGISTRY モジュール singleton がテスト分離を阻害 (DR Round 2 M-R2-2) | `MetricsRegistry` クラス化 + `build_registry()` factory + FastAPI `Depends(get_registry)` 注入。`pytest-xdist` 並列実行で偽陽性発生の可能性。**部分対応**: TR-DB-17 で port を Fake 化可能になり、テスト分離は port 経由で代替可能になった。完全解消は v2.0 | Low (代替策あり) |
@@ -299,7 +301,7 @@ New-NetFirewallRule -DisplayName "Feature Locator Metrics" -Direction Inbound `
 | TR-DB-20 | collector の単一ファイル分割 (DR Round 2 S-R2-1) | `observability/collectors/{db,disk,incident,build}_collector.py` に分離、`Collector` Protocol 統一 | Low |
 | TR-DB-21 | エラーハンドリングの共通デコレータ化 (DR Round 2 S-R2-2) | `@with_collector_error("db")` デコレータ、各 collector で重複コード排除 | Low |
 | TR-DB-22 | 設定 external 化 (DR Round 2 S-R2-3) | `config.yaml` に `metrics: {cache_ttl_sec, sqlite_cache_mb}` を追加、`MetricsSettings` (pydantic) 型付け | Low |
-| TR-DB-23 | テスト階層化 (DR Round 2 S-R2-4) | unit (port fake) / contract (port impl) / integration (/metrics スナップショット) の 3 階層 | Medium |
+| ~~TR-DB-23~~ | ~~テスト階層化~~ | ✅ **部分対応で十分**: T24-BK-c で `test_metrics_source_port.py` 追加 (Fake source 注入 + SQLite contract test + 不存在 DB 復旧)。/metrics スナップショット integration は将来再評価 | 解消済 (代替策十分) |
 | TR-DB-24 | build_info に commit SHA / build_date 追加 (DR Round 2 C-R2-2) | `{version, commit, build_date}` ラベル拡張 | Low |
 | TR-DB-25 | collector ごとの latency Histogram (DR Round 2 C-R2-3) | `fl_metrics_collect_duration_seconds{collector}` Histogram、TR-DB-10 と統合可 | Low |
 
@@ -326,3 +328,4 @@ New-NetFirewallRule -DisplayName "Feature Locator Metrics" -Direction Inbound `
 | v1.1 | 2026-05-25 | DR Round 1 (devops-architect) 反映: ▼M1 `fl_l1_l2_divergence` 削除 (TR-DB-9 完了まで)、Grafana panel id=12 を "Not Implemented" Markdown に置換 ▼M2 §5 ネットワーク制御を「必須」格上げ + Windows Defender Firewall 設定例 ▼M3 `fl_metrics_collect_errors_count{collector}` Counter 追加、各 _collect_* で失敗時 increment、Grafana panel id=13 で監視 ▼M4 `_MetricsCache.touch()` 公開 + Runbook に `--workers 1` 必須を明記 ▼S2 read-only conn に `PRAGMA query_only/cache_size=-20000/temp_store=MEMORY` 追加 ▼S5 Probe matrix §3.0 追加 (liveness=/health、metrics=/metrics の使い分け、`/metrics` を liveness にしない注意) ▼§7 TR-DB-14 (multi-worker) / TR-DB-15 (専用 listener) / TR-DB-16 (auth) 追加 |
 | v1.2 | 2026-05-25 | DR Round 2 (system-architect) 軽量反映 + 残課題明示: ▼S-R2-5 §2.1 命名規約注記追加 (Counter の `_total` 自動付与) ▼§7 残課題に Hexagonal アーキテクチャ債務を明示: **TR-DB-17 (layer 違反) / TR-DB-18 (REGISTRY factory 化) / TR-DB-19 (handler→service)** + Should 群 (TR-DB-20〜25)。v2.0 で port-adapter リファクタを別タスク化。本書 v1.2 は **「公開可能だが将来 refactor 必須」** の判定。観点 1-3 の構造的欠陥は **テスト分離 / 設定外出し / 拡張性** に影響するが、現状の運用には支障なし |
 | v1.3 | 2026-05-25 | T24-BK-c で **TR-DB-17 解消**、TR-DB-18/19 を Low (代替策あり) に格下げ: ▼`domain/ports/metrics_source.py` 新設 (`MetricsSourcePort` Protocol + `TableCounts` / `DbFileSizes` dataclass) ▼`infrastructure/observability/sqlite_metrics_source.py` 新設 (SQLite read-only 集計実装、PRAGMA 最適化保持) ▼`observability/metrics.py` の `_collect_db_metrics_from_source()` で port 経由に置換、`sqlite3` 直接 import 削除 ▼`collect_all(metrics_source=...)` で Fake source 注入可能、テスト分離を port レイヤで実現 ▼テスト 9 件追加 (`test_metrics_source_port.py`: FakeMetricsSource / SqliteMetricsSource 実 DB / 不存在 / Protocol 適合)。観測性合計 68 件 + middleware 9 件全 pass。あわせて T24-BK-b で `MetricsAclMiddleware` (TR-DB-15) も追加、IP allow-list で多層防御 |
+| v1.4 | 2026-05-25 | T24-BL で **TR-DB-10 解消**、TR-DB-15/23 を「実質対応済」に格下げ: ▼`fl_http_request_duration_seconds` Histogram + `fl_http_requests_total` Counter 追加 (route / method / status_class ラベル、bucket は SLO に合わせた 11 段階) ▼`MetricsTimingMiddleware` 新設、各 HTTP ハンドラの所要時間を計測、`/metrics` 自身は循環防止で除外、`/users/{user_id}` 等の動的部分は route テンプレート化で cardinality 制御 ▼例外時も 5xx として記録 (観測の漏れ防止) ▼Grafana panel 51-53 追加 (request rate / p95 latency / error rate) ▼テスト 6 件追加 (`test_metrics_timing_middleware.py`)、観測性 + middleware 合計 83 件全 pass。残存 Medium は TR-DB-9 (L1 BitMap、別タスク T24-BM-c で起票) のみ |

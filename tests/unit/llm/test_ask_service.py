@@ -162,6 +162,30 @@ def _make_service(
 
 
 @pytest.mark.asyncio
+async def test_ask_no_db_hits_skips_llm_and_returns_no_results() -> None:
+    """T24-BR: features/file_hits/body_hits 全 0 件なら LLM を呼ばずに no_results 返却。
+
+    ユーザ要件: 「DB (指定フォルダ内の情報) に存在しない情報を AI 推論で答えない」
+    """
+    llm = FakeLlmAdapter(response_answer="この応答は呼ばれないはず")
+    service, _, _, audit = _make_service(llm=llm, hits=[], visible={10})
+    report = await service.ask("DB に無い質問", requesting_sid=SID, user_id=42)
+
+    # LLM は呼ばれていない (固定文言で no_results を返す)
+    assert llm.last_request is None
+    assert report.status == "no_results"
+    assert report.response is None
+    assert report.reason is not None
+    assert "登録済みフォルダ" in report.reason
+    assert "AI による一般知識からの推論は行いません" in report.reason
+    # 監査記録: allowed=True (拒否ではなく「該当なし」を返したため)
+    assert any(
+        e["action"] == "ask" and e["allowed"] is True and "no_results" in str(e)
+        for e in audit.events
+    )
+
+
+@pytest.mark.asyncio
 async def test_ask_external_mode_returns_not_available_without_calling_llm() -> None:
     """external モードでは LLM を呼ばずに not_available を返す。"""
     llm = FakeLlmAdapter(mode_value=LlmMode.EXTERNAL)

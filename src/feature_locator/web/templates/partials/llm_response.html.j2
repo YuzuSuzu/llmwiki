@@ -1,6 +1,6 @@
 {#-
   LLM 回答の部分テンプレート (T14 Phase 8、HTMX 差し替え対象)
-  - status: ok / validation_failed / not_available / error
+  - status: ok / validation_failed / not_available / error / no_results
   - sources: 構造化検索結果 (feature_id / canonical_name / file_count / project_labels)
   - aria-live は親 (#ask-response) 側で設定
 -#}
@@ -46,5 +46,14 @@
   <h2 class="font-headline-md text-on-surface mb-2">エラーが発生しました</h2>
   <p class="text-body-default text-on-surface">
     内部エラーが発生しました。しばらく経ってから再度お試しください。
+  </p>
+{% elif status == "no_results" %}
+  <h2 class="font-headline-md text-on-surface mb-2">該当情報が見つかりませんでした</h2>
+  <p class="text-body-default text-on-surface whitespace-pre-wrap mb-2">
+    {{ response.answer or "登録済みフォルダ内に該当する情報が見つかりませんでした。" }}
+  </p>
+  <p class="text-body-sm text-on-surface-variant mt-2">
+    本サービスは <strong>登録済みフォルダ (target_roots) 内のドキュメント</strong> のみを根拠に回答します。
+    AI による一般知識からの推論回答は行いません。
   </p>
 {% endif %}

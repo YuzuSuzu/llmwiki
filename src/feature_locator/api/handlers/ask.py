@@ -112,6 +112,15 @@ async def ask_endpoint(
             model=report.response.model,
             latency_ms=int(report.response.latency_ms),
         )
+    # T24-BR: DB hit 0 件で codex 呼出をスキップした場合
+    if report.status == "no_results":
+        return AskResponse(
+            status=AskStatus.NO_RESULTS,
+            answer=report.reason or "登録済みフォルダ内に該当情報が見つかりませんでした。",
+            sources=[],
+            model=None,
+            latency_ms=0,
+        )
     if report.status == "validation_failed":
         # AC-05b.3: 汎用エラー (詳細は audit_log 側に残す)
         raise ValidationFailed("LLM response did not meet safety constraints")

@@ -563,6 +563,10 @@ async def ask_submit(
         response_view["answer"] = report.response.answer
         response_view["model"] = report.response.model
         response_view["latency_ms"] = int(report.response.latency_ms)
+    # T24-BR: no_results 時は reason を answer 相当として渡す (UI で表示)
+    if report.status == "no_results" and report.reason:
+        response_view["answer"] = report.reason
+        response_view["no_results"] = True
     response_view["sources"] = [
         {
             "feature_id": int(s.get("feature_id", 0) or 0),

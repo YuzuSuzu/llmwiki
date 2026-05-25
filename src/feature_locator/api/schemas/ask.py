@@ -18,6 +18,7 @@ class AskStatus(StrEnum):
     OK = "ok"
     VALIDATION_FAILED = "validation_failed"
     NOT_AVAILABLE = "not_available"
+    NO_RESULTS = "no_results"  # T24-BR: DB hit 0 件、AI 推論回避
 
 
 class AskSource(BaseModel):

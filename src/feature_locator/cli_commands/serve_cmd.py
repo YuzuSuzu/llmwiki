@@ -59,14 +59,32 @@ def register(
         _ensure_basic_logging()
         logger = logging.getLogger(__name__)
 
-        cfg = load_config(Path(config).resolve()) if config else None
+        # T24-BT: --config 未指定なら cwd 配下の state/config.yaml を自動探索する
+        # (T24-AA の TOTP デフォルト OFF 設定などをうっかり読み損ねないため)
+        config_path: Path | None = None
+        if config is not None:
+            config_path = Path(config).resolve()
+        else:
+            candidate = Path.cwd() / "state" / "config.yaml"
+            if candidate.exists():
+                config_path = candidate.resolve()
+                logger.info(
+                    "serve: auto-detected state/config.yaml",
+                    extra={"path": str(config_path)},
+                )
+
+        cfg = load_config(config_path) if config_path else None
         fastapi_app = create_app(
             db_path=str(db_path) if db_path else None,
             config=cfg,
         )
         logger.info(
             "serve starting",
-            extra={"host": host, "port": port, "config": str(config) if config else None},
+            extra={
+                "host": host,
+                "port": port,
+                "config": str(config_path) if config_path else None,
+            },
         )
         # T24-BJ Runbook §3.1 必須: --workers > 1 不可 (prometheus_client REGISTRY 分散問題)
         uvicorn.run(fastapi_app, host=host, port=port, log_level="info")

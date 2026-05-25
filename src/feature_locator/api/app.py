@@ -289,14 +289,15 @@ def create_app(
     resolved_db = db_path or get_default_db_path()
     if container is None:
         llm_cfg = config.llm if config is not None else None
-        # T24-AA: config に auth.totp_required が無ければ既定 True (2FA 必須)。
-        # config 経由で False が来た場合のみ緩和モードに入る。
+        # T24-AA: config 未指定でも PoC 既定値と整合させるため False に揃える
+        # (config に明示があればそれを優先)。production では --config で
+        # auth.totp_required: true を明示する運用とする (NFR-S-04)。
         totp_required = (
-            config.auth.totp_required if config is not None else True
+            config.auth.totp_required if config is not None else False
         )
-        # T24-AG: 同様に auth.acl_enforce。config 未指定なら True (本来の ACL)。
+        # T24-AG: 同様に acl_enforce も PoC 既定 False に揃える。
         acl_enforce = (
-            config.auth.acl_enforce if config is not None else True
+            config.auth.acl_enforce if config is not None else False
         )
         container = _build_container(
             resolved_db,

@@ -440,7 +440,7 @@ class AskService:
                 extra={"sid": requesting_sid},
             )
 
-        # 6) ok 監査記録
+        # 6) ok 監査記録 (★ T24-BV DR #1: hit_count + fallback フィールド追加)
         self._record_audit(
             user_id=user_id,
             allowed=True,
@@ -451,6 +451,8 @@ class AskService:
                 "latency_ms": int(response.latency_ms),
                 "tokens": int(response.token_count),
                 "sources": len(structured),
+                "hit_count": len(structured),
+                "fallback": not structured,
             },
         )
         return AskReport(
@@ -470,6 +472,11 @@ class AskService:
         production (acl_enforce=True) では従来通り fail-closed (空 set)。
         """
         if not self._acl_enforce:
+            # ★ T24-BV DR #2: bypass を可視化 (WARN ログで監査担当が発見可能に)
+            logger.warning(
+                "acl bypass: acl_enforce=False, returning None (full visibility)",
+                extra={"sid": sid[:8] + "..." if sid else "(empty)"},
+            )
             return None
         if not sid:
             return None

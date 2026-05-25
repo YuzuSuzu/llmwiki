@@ -168,6 +168,8 @@ async def test_ask_no_db_hits_falls_back_to_llm_general_knowledge() -> None:
     ユーザ要件変更: 「DB にない場合でも AI 一般知識として回答してよい」
     prompt 側で「DB 該当なし」「一般知識として」の H2 セクションを必ず出力させる。
     """
+    from feature_locator.infrastructure.llm.codex_cli_adapter import _build_prompt
+
     llm = FakeLlmAdapter(response_answer="## DB 状況\n該当なし\n\n## 一般知識としての回答\n...")
     service, _, _, audit = _make_service(llm=llm, hits=[], visible={10})
     report = await service.ask("DB に無い質問", requesting_sid=SID, user_id=42)
@@ -177,11 +179,17 @@ async def test_ask_no_db_hits_falls_back_to_llm_general_knowledge() -> None:
     assert llm.last_request.structured_results == ()
     assert report.status == "ok"
     assert report.response is not None
-    # 監査記録: allowed=True (正常 ok 応答)
-    assert any(
-        e["action"] == "ask" and e["allowed"] is True
-        for e in audit.events
-    )
+    # ★ DR #4: prompt セクション指示の検証 (regression 検知)
+    prompt = _build_prompt(llm.last_request)
+    assert "## DB 状況" in prompt
+    assert "## 一般知識としての回答" in prompt
+    assert "DB 該当なしモード" in prompt
+    # ★ DR #1: 監査メタに hit_count / fallback 記録 (運用評価可能)
+    ok_events = [e for e in audit.events if e["action"] == "ask" and e["allowed"] is True]
+    assert len(ok_events) >= 1
+    meta = ok_events[-1]["metadata"]
+    assert meta.get("hit_count") == 0
+    assert meta.get("fallback") is True
 
 
 @pytest.mark.asyncio

@@ -163,14 +163,17 @@ def _make_service(
 
 @pytest.mark.asyncio
 async def test_ask_no_db_hits_falls_back_to_llm_general_knowledge() -> None:
-    """T24-BV: DB hit 0 件でも LLM フォールバック呼出を実行 (T24-BR 撤回)。
+    """T24-BX: DB hit 0 件 → AI fallback + Hybrid Composition。
 
-    ユーザ要件変更: 「DB にない場合でも AI 一般知識として回答してよい」
-    prompt 側で「DB 該当なし」「一般知識として」の H2 セクションを必ず出力させる。
+    prompt は SUPPLEMENT マーカーのみ要求 (DB 該当なしモード)。
+    AskService は ## DB内情報 セクションに「該当なし」を入れ、
+    AI 応答を ## Codex cli情報 セクションに転載する。
     """
     from feature_locator.infrastructure.llm.codex_cli_adapter import _build_prompt
 
-    llm = FakeLlmAdapter(response_answer="## DB 状況\n該当なし\n\n## 一般知識としての回答\n...")
+    llm = FakeLlmAdapter(
+        response_answer="=== SUPPLEMENT ===\n一般知識として説明します。"
+    )
     service, _, _, audit = _make_service(llm=llm, hits=[], visible={10})
     report = await service.ask("DB に無い質問", requesting_sid=SID, user_id=42)
 
@@ -179,11 +182,16 @@ async def test_ask_no_db_hits_falls_back_to_llm_general_knowledge() -> None:
     assert llm.last_request.structured_results == ()
     assert report.status == "ok"
     assert report.response is not None
-    # ★ DR #4: prompt セクション指示の検証 (regression 検知)
+    # ★ T24-BX: prompt は SUPPLEMENT マーカー必須 + 該当なし明記
     prompt = _build_prompt(llm.last_request)
-    assert "## DB 状況" in prompt
-    assert "## 一般知識としての回答" in prompt
-    assert "DB 該当なしモード" in prompt
+    assert "=== SUPPLEMENT ===" in prompt
+    assert "該当資料が無い" in prompt
+    # ★ T24-BX: 応答は Hybrid 構成 (## DB内情報 + ## Codex cli情報)
+    answer = report.response.answer
+    assert "## DB内情報" in answer
+    assert "該当するヒットはありません" in answer
+    assert "## Codex cli情報" in answer
+    assert "一般知識として説明します。" in answer
     # ★ DR #1: 監査メタに hit_count / fallback 記録 (運用評価可能)
     ok_events = [e for e in audit.events if e["action"] == "ask" and e["allowed"] is True]
     assert len(ok_events) >= 1
@@ -206,7 +214,11 @@ async def test_ask_external_mode_returns_not_available_without_calling_llm() -> 
 
 @pytest.mark.asyncio
 async def test_ask_returns_ok_on_happy_path() -> None:
-    """正常系: status=ok / response 付き / 監査 allowed=True 記録。"""
+    """正常系: status=ok / response 付き / 監査 allowed=True 記録。
+
+    T24-BX: 応答は Hybrid Composition (## DB内情報 + ## Codex cli情報)。
+    AI 応答にマーカーが無い場合 (フォールバック) は全文を ## Codex cli情報 へ。
+    """
     hits = [
         FeatureHit(
             feature_id=1,
@@ -222,7 +234,11 @@ async def test_ask_returns_ok_on_happy_path() -> None:
 
     assert report.status == "ok"
     assert report.response is not None
-    assert "在庫管理機能" in report.response.answer
+    # マーカー無し → 全文が ## Codex cli情報 に入る (フォールバック)
+    answer = report.response.answer
+    assert "## DB内情報" in answer
+    assert "## Codex cli情報" in answer
+    assert "在庫管理機能" in answer
     # ACL フィルタが SearchService に渡ること
     assert search.visible_filter_received == {10}
     # 監査記録: allowed=True
@@ -442,3 +458,167 @@ async def test_ask_pads_min_latency_for_timing_attack_defense(
     assert len(positive) == 1, sleep_calls
     # padding 値は min_latency_sec=0.15 を上回らない範囲 (0 < x <= 0.15)。
     assert 0 < positive[0] <= 0.15, positive
+
+
+# --------------------------- T24-BX Hybrid Composition ---------------------------
+
+
+def test_compose_hybrid_answer_parses_summaries_and_supplement() -> None:
+    """T24-BX: SUMMARY / SUPPLEMENT マーカーをパースして整形応答を組み立てる。"""
+    from feature_locator.application.llm.ask_service import _compose_hybrid_answer
+
+    structured = (
+        {"file_name": "賢者の孫.pdf", "source_path": "E:/漫画/賢者の孫.pdf"},
+        {"file_name": "賢者の弟子.zip", "source_path": "E:/漫画/賢者の弟子.zip"},
+    )
+    raw = (
+        "=== SUMMARY ===\n"
+        "1: 異世界転生した少年が魔法を学ぶ作品。\n"
+        "2: VRMMO で師弟関係を描く異世界もの。\n"
+        "=== SUPPLEMENT ===\n"
+        "『賢者』はライトノベルで頻出のキーワード。"
+    )
+
+    answer = _compose_hybrid_answer(structured, raw)
+
+    # DB 内情報セクションがアプリ生成されている (ファイル名 / パス)
+    assert "## DB内情報" in answer
+    assert "1. 賢者の孫.pdf" in answer
+    assert "パス: E:/漫画/賢者の孫.pdf" in answer
+    assert "要約: 異世界転生した少年が魔法を学ぶ作品。" in answer
+    assert "2. 賢者の弟子.zip" in answer
+    assert "要約: VRMMO で師弟関係を描く異世界もの。" in answer
+    # Codex セクションが SUPPLEMENT 由来
+    assert "## Codex cli情報" in answer
+    assert "ライトノベルで頻出" in answer
+
+
+def test_compose_hybrid_answer_no_marker_falls_back_to_supplement() -> None:
+    """T24-BX: マーカー不在の AI 応答は全文を ## Codex cli情報 へ転載 (フォールバック)。"""
+    from feature_locator.application.llm.ask_service import _compose_hybrid_answer
+
+    structured = (
+        {"file_name": "切削.docx", "source_path": "E:/docs/切削.docx"},
+    )
+    raw = "AI がマーカーを忘れた素の応答テキスト。"
+
+    answer = _compose_hybrid_answer(structured, raw)
+
+    # ファイル名・パスは保たれる (アプリ生成なので破壊されない)
+    assert "## DB内情報" in answer
+    assert "1. 切削.docx" in answer
+    assert "パス: E:/docs/切削.docx" in answer
+    # 要約 は無い (SUMMARY 行なし)
+    assert "要約:" not in answer
+    # 全文が Codex セクションに転載される
+    assert "## Codex cli情報" in answer
+    assert "AI がマーカーを忘れた素の応答テキスト。" in answer
+
+
+def test_compose_hybrid_answer_zero_hits_uses_supplement_only() -> None:
+    """T24-BX: DB hit 0 件モード = ## DB内情報 に該当なし明記 + SUPPLEMENT 転載。"""
+    from feature_locator.application.llm.ask_service import _compose_hybrid_answer
+
+    structured: tuple[dict[str, object], ...] = ()
+    raw = "=== SUPPLEMENT ===\n振動切削は工具を微振動させながら切削する技術です。"
+
+    answer = _compose_hybrid_answer(structured, raw)
+
+    assert "## DB内情報" in answer
+    assert "該当するヒットはありません" in answer
+    assert "## Codex cli情報" in answer
+    assert "振動切削は工具を微振動" in answer
+
+
+def test_assign_group_ids_dedupes_by_folder() -> None:
+    """T24-BX-2: 同一フォルダの 2 hit が 1 グループに集約される。"""
+    from feature_locator.application.llm.ask_service import _assign_group_ids
+
+    structured = (
+        {"file_name": "v01.rar", "folder_label": "転生賢者の異世界ライフ"},
+        {"file_name": "v02.rar", "folder_label": "転生賢者の異世界ライフ"},
+        {"file_name": "x01.rar", "folder_label": "失格紋の最強賢者"},
+    )
+    enriched, groups = _assign_group_ids(structured)
+
+    assert len(enriched) == 3
+    assert enriched[0]["_group_id"] == 1
+    assert enriched[1]["_group_id"] == 1  # 同フォルダ → 同 group_id
+    assert enriched[2]["_group_id"] == 2
+    assert len(groups) == 2
+    assert groups[0]["folder_label"] == "転生賢者の異世界ライフ"
+    assert groups[1]["folder_label"] == "失格紋の最強賢者"
+
+
+def test_compose_hybrid_answer_expands_group_summaries_across_hits() -> None:
+    """T24-BX-2: AI が group_id ベースで返した要約を、同一作品の全 hit に展開する。"""
+    from feature_locator.application.llm.ask_service import _compose_hybrid_answer
+
+    enriched = (
+        {
+            "file_name": "v01.rar",
+            "source_path": "E:/漫画/転生賢者/v01.rar",
+            "folder_label": "転生賢者の異世界ライフ",
+            "_group_id": 1,
+        },
+        {
+            "file_name": "v02.rar",
+            "source_path": "E:/漫画/転生賢者/v02.rar",
+            "folder_label": "転生賢者の異世界ライフ",
+            "_group_id": 1,
+        },
+        {
+            "file_name": "x01.rar",
+            "source_path": "E:/漫画/失格紋/x01.rar",
+            "folder_label": "失格紋の最強賢者",
+            "_group_id": 2,
+        },
+    )
+    # AI は作品単位 (group_id) で要約
+    raw = (
+        "=== SUMMARY ===\n"
+        "1: 異世界転生した賢者が魔法を学ぶ作品。\n"
+        "2: 失格紋を持つ最強賢者の物語。\n"
+        "=== SUPPLEMENT ===\n"
+        "賢者系ライトノベルは人気ジャンル。"
+    )
+    answer = _compose_hybrid_answer(enriched, raw)
+
+    # 同じ作品の 2 hit (v01.rar / v02.rar) に同じ要約が展開される
+    assert answer.count("異世界転生した賢者が魔法を学ぶ作品。") == 2
+    assert "失格紋を持つ最強賢者の物語。" in answer
+    # ファイル名・パスはアプリ生成
+    assert "v01.rar" in answer
+    assert "v02.rar" in answer
+    assert "x01.rar" in answer
+
+
+def test_compose_hybrid_answer_protects_against_ai_fabricated_filenames() -> None:
+    """T24-BX 重要: AI が捏造ファイル名を SUPPLEMENT に含めても DB セクションは正規データのみ。
+
+    ハリポタや賢者の贈り物のような DB に無い書籍名を AI が混ぜても、
+    ## DB内情報 のファイル名・パスは structured_results からのみ生成されるため
+    捏造は不可能であることを担保する。
+    """
+    from feature_locator.application.llm.ask_service import _compose_hybrid_answer
+
+    structured = (
+        {"file_name": "賢者の孫.pdf", "source_path": "E:/漫画/賢者の孫.pdf"},
+    )
+    # AI が捏造を混ぜた応答 (SUPPLEMENT 内に DB 外の書籍名)
+    raw = (
+        "=== SUMMARY ===\n"
+        "1: 異世界転生もの。\n"
+        "=== SUPPLEMENT ===\n"
+        "他に『ハリー・ポッターと賢者の石』『賢者の贈り物』もあります。"
+    )
+
+    answer = _compose_hybrid_answer(structured, raw)
+
+    # ## DB内情報 セクションには捏造名が一切混入しない
+    db_section, _, codex_section = answer.partition("## Codex cli情報")
+    assert "ハリー・ポッター" not in db_section
+    assert "賢者の贈り物" not in db_section
+    assert "賢者の孫.pdf" in db_section
+    # 捏造名は ## Codex cli情報 側に隔離される (ユーザがそれと認識可能)
+    assert "ハリー・ポッター" in codex_section

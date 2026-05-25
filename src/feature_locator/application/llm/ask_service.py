@@ -21,7 +21,7 @@ import hashlib
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +146,153 @@ def _body_hit_to_dict(bh: Any) -> dict[str, Any]:
         "folder_label": bh.folder_label,
         "snippet": snippet,
     }
+
+
+# T24-BX: AI 応答パース用正規表現
+# `1: ...` `2: ...` 形式の SUMMARY 行
+_SUMMARY_LINE_RE = re.compile(r"^\s*(\d+)\s*[:：]\s*(.+?)\s*$")
+# `=== SUMMARY ===` / `=== SUPPLEMENT ===` マーカー
+_MARKER_SUMMARY = "=== SUMMARY ==="
+_MARKER_SUPPLEMENT = "=== SUPPLEMENT ==="
+
+
+def _assign_group_ids(
+    structured_results: tuple[dict[str, Any], ...],
+) -> tuple[tuple[dict[str, Any], ...], list[dict[str, Any]]]:
+    """T24-BX-2: folder_label でグループ化し、各 hit に ``_group_id`` を付与する。
+
+    同一フォルダ (= 同一作品/資料) のヒットを 1 グループにまとめ、AI に
+    渡す要約タスクを「全 hit → グループ単位」に縮小する。例えば 20 hit
+    が 6 作品に集約されれば codex への prompt 負荷が 1/3 になり、応答精度
+    も上がる傾向がある。
+
+    Args:
+        structured_results: SearchService が返した hit リスト。
+            各 dict は ``folder_label`` ``file_name`` ``source_path`` を持つ。
+
+    Returns:
+        (enriched, groups) のタプル。
+        - enriched: 各 hit に ``_group_id`` (1-based int) を inject した tuple。
+        - groups: ユニークなフォルダごとの dict のリスト。形式:
+          ``{"group_id": 1, "folder_label": "...", "sample_file_name": "..."}``
+    """
+    folder_to_group: dict[str, int] = {}
+    groups: list[dict[str, Any]] = []
+    enriched: list[dict[str, Any]] = []
+    for hit in structured_results:
+        folder = str(hit.get("folder_label") or "(no folder)")
+        if folder not in folder_to_group:
+            gid = len(groups) + 1
+            folder_to_group[folder] = gid
+            groups.append(
+                {
+                    "group_id": gid,
+                    "folder_label": folder,
+                    "sample_file_name": str(hit.get("file_name") or ""),
+                }
+            )
+        new_hit = dict(hit)
+        new_hit["_group_id"] = folder_to_group[folder]
+        enriched.append(new_hit)
+    return (tuple(enriched), groups)
+
+
+def _parse_hybrid_ai_response(raw: str) -> tuple[dict[int, str], str]:
+    """T24-BX: AI raw 応答から SUMMARY と SUPPLEMENT をパースする。
+
+    Args:
+        raw: AI が返した文字列。`=== SUMMARY ===` と `=== SUPPLEMENT ===`
+            マーカーで区切られた構造化テキストを期待する。
+
+    Returns:
+        (summaries, supplement) のタプル。
+        summaries は ``{1: "要約1", 2: "要約2", ...}`` の辞書 (0 件可)。
+        supplement は補足セクションの本文 (空文字列可)。
+
+    マーカーが見つからない場合はフォールバックとして
+    ``({}, raw.strip())`` を返す (アプリ側で「## Codex cli情報」
+    にそのまま入れる)。
+    """
+    if not raw:
+        return ({}, "")
+
+    text = raw.strip()
+    summaries: dict[int, str] = {}
+    supplement = ""
+
+    # マーカー位置を探す
+    sum_idx = text.find(_MARKER_SUMMARY)
+    sup_idx = text.find(_MARKER_SUPPLEMENT)
+
+    if sum_idx < 0 and sup_idx < 0:
+        # マーカーなし → 全文を supplement として扱う (フォールバック)
+        return ({}, text)
+
+    # SUPPLEMENT セクション抽出
+    if sup_idx >= 0:
+        supplement = text[sup_idx + len(_MARKER_SUPPLEMENT):].strip()
+    # SUMMARY セクション抽出 (SUPPLEMENT より前まで)
+    if sum_idx >= 0:
+        end = sup_idx if sup_idx > sum_idx else len(text)
+        summary_block = text[sum_idx + len(_MARKER_SUMMARY):end].strip()
+        for line in summary_block.splitlines():
+            m = _SUMMARY_LINE_RE.match(line)
+            if m:
+                idx = int(m.group(1))
+                summaries[idx] = m.group(2).strip()
+    return (summaries, supplement)
+
+
+def _compose_hybrid_answer(
+    structured_results: tuple[dict[str, Any], ...],
+    raw_ai_answer: str,
+) -> str:
+    """T24-BX: アプリ側で「## DB内情報」「## Codex cli情報」を組み立てる。
+
+    AI が DB hit のファイル名・パスを勝手に列挙 / 捏造するのを構造的に
+    防ぐため、ファイル名・パスは DB の正規データ (``structured_results``)
+    から直接組み立て、AI 応答 (要約 + 補足) のみを差し込む。
+
+    T24-BX-2: 各 hit に ``_group_id`` が付与されていれば、AI 応答の summary
+    key は group_id とみなして hit 単位に展開する (同一作品の複数巻に同じ
+    要約を付与する)。``_group_id`` が無い hit は従来通り行番号で照合。
+
+    Args:
+        structured_results: SearchService が返した hit リスト。
+            各 dict は ``file_name`` / ``source_path`` / ``snippet`` を持つ。
+            T24-BX-2 で ``_group_id`` (int) が optional に追加される。
+        raw_ai_answer: ``_parse_hybrid_ai_response`` に渡す AI raw 応答。
+
+    Returns:
+        最終回答テキスト (markdown)。
+        - ``## DB内情報`` セクション: DB hit の file_name / path / AI 要約
+        - ``## Codex cli情報`` セクション: AI 補足
+    """
+    summaries, supplement = _parse_hybrid_ai_response(raw_ai_answer)
+
+    lines: list[str] = ["## DB内情報", ""]
+    if not structured_results:
+        lines.append("登録資料 (target_roots) に該当するヒットはありませんでした。")
+    else:
+        for idx, result in enumerate(structured_results, start=1):
+            file_name = str(result.get("file_name") or "(no name)")
+            source_path = str(result.get("source_path") or "(no path)")
+            # T24-BX-2: _group_id 経由で summary を引く。未設定なら hit 番号で。
+            group_id = result.get("_group_id")
+            summary_key = int(group_id) if isinstance(group_id, int) else idx
+            summary = summaries.get(summary_key, "").strip()
+            lines.append(f"{idx}. {file_name}")
+            lines.append(f"   パス: {source_path}")
+            if summary:
+                lines.append(f"   要約: {summary}")
+            lines.append("")
+
+    lines.extend(["## Codex cli情報", ""])
+    if supplement:
+        lines.append(supplement)
+    else:
+        lines.append("(AI からの補足はありません)")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 @dataclass(frozen=True)
@@ -336,13 +483,30 @@ class AskService:
             frozenset(visible_files) if visible_files is not None else frozenset()
         )
 
+        # T24-BX-2: hit を folder_label でグループ化し、AI には作品単位の
+        # 代表 1 件のみ渡す (20 hit → 6 作品 など)。これで codex prompt 負荷
+        # が大幅減り SUMMARY マーカー遵守率が上がる。compose 側では enriched
+        # (_group_id 付き全件) を使い、各 hit に対応する作品要約を展開する。
+        enriched, groups = _assign_group_ids(structured)
+        # AI 渡しは作品代表 1 件のみ。LlmRequest.structured_results に
+        # 「グループ代表 hit (folder_label でユニーク)」を入れる。
+        folder_seen: set[str] = set()
+        grouped_for_llm: list[dict[str, Any]] = []
+        for hit in enriched:
+            folder = str(hit.get("folder_label") or "(no folder)")
+            if folder in folder_seen:
+                continue
+            folder_seen.add(folder)
+            # _group_id は内部メタ。AI 側 prompt の番号と一致させるため残す。
+            grouped_for_llm.append(hit)
+
         # 3) LlmRequest 組立 → Pre verify
         request = LlmRequest(
             question=question.strip(),
             requesting_sid=requesting_sid,
             visible_feature_ids=visible_feature_ids,
             visible_file_ids=visible_file_ids,
-            structured_results=structured,
+            structured_results=tuple(grouped_for_llm),
         )
         # T24-AH: acl_enforce=False 時は guardrail をバイパス
         # (ACL 未同期で visible が空 set のとき全 hit が violated になる回避)。
@@ -439,6 +603,15 @@ class AskService:
                 "llm post-guard skipped (acl_enforce=False)",
                 extra={"sid": requesting_sid},
             )
+
+        # T24-BX: Hybrid Composition
+        # ファイル名・パスを AI に書かせず、アプリで DB の正規データから
+        # 「## DB内情報」を組み立てる。AI 応答は SUMMARY (要約) と
+        # SUPPLEMENT (補足) のみを抽出して挿入する。
+        # T24-BX-2: enriched (全 hit + _group_id) を渡して、AI が返した
+        # 作品単位の要約 (group_id ベース) を全 hit に展開して表示する。
+        composed_answer = _compose_hybrid_answer(enriched, response.answer)
+        response = replace(response, answer=composed_answer)
 
         # 6) ok 監査記録 (★ T24-BV DR #1: hit_count + fallback フィールド追加)
         self._record_audit(

@@ -102,125 +102,99 @@ def _build_prompt(request: LlmRequest) -> str:
     """
     has_hits = bool(request.structured_results)
 
-    lines: list[str] = [
-        # 質問を冒頭に置く。
-        f"次の質問に日本語で丁寧に答えてください: {request.question.strip()}",
-        "",
-    ]
-
+    # T24-BX: Hybrid Composition 方式
+    #   AI に DB hit のファイル名・パスは「絶対に書かせない」。
+    #   prompt では各 hit に `[N]` 番号を付け、AI には番号付き要約
+    #   と質問に対する補足のみを返してもらう。アプリ側 (ask_service)
+    #   が SUMMARY と SUPPLEMENT をパースし、ファイル名・パスは DB
+    #   から直接組み立てる。これにより捏造 (ハリポタ / 賢者の贈り物
+    #   など、DB に無い書籍名) を構造的に防止する。
+    #
+    # T24-AK 教訓: 質問を冒頭に置き、規約説明は最小限。さもないと
+    # codex が「規約定義」を確認応答として返してしまい本回答に進まない。
+    #
+    # T24-BX 観察: ユーザ質問をそのまま冒頭に置くと AI が「ChatGPT モード」
+    # に入って一般知識リストを返し、SUMMARY マーカーを完全無視する。
+    # → ユーザ質問は「補足」扱いに格下げし、メインタスクを「要約生成」
+    #   として明示的に定義する (タスク駆動 prompt 化)。
     if has_hits:
-        # T24-BV: DB hit あり → 「DB 状況」「該当資料の要約」H2 セクション必須
-        lines.extend([
-            "回答方針 (重要):",
-            "1. 必ず冒頭で `## DB 状況` (見出しレベル H2) を出力し、見つかった件数と代表ファイル名を述べる。",
-            "2. 続いて `## 該当資料の要約` (H2) を出力。本文抜粋がある場合は最優先で根拠としてください。",
-            "3. 本文抜粋から読み取れない場合のみタイトル/フォルダ名から推測。推測は「~と推測されます」と明示。",
-            "4. 質問が概念解説型 (例:「~とは何か」「影響は」) の場合のみ `## 一般知識としての補足` (H2) を追加し、AI 一般知識で補強する。",
-            "5. ファイル名・フォルダ名を出典として箇条書きで列挙してください。",
-            "前置き (承知しました / 作業します 等) は不要。本文のみ返してください。",
-        ])
+        lines: list[str] = [
+            "あなたのタスクは以下の DB 検索結果について要約を作成することです。",
+            "",
+            "下記「# 検索結果」の各ヒット ([1] [2] ...) について、",
+            "フォルダ名 (作品/資料タイトル) から その内容のあらすじ・概要を",
+            "1-2 文で書いてください。",
+            "",
+            f"参考: ユーザの元の質問は『{request.question.strip()}』です。",
+            "",
+            "回答は必ず次のフォーマットで返してください (マーカー必須):",
+            "",
+            "=== SUMMARY ===",
+            "1: <[1] のフォルダ名から推測したあらすじ (1-2 文)>",
+            "2: <[2] のフォルダ名から推測したあらすじ (1-2 文)>",
+            "... (検索結果の全 [N] について 1 行ずつ。複数巻ある作品は同じ要約で OK)",
+            "=== SUPPLEMENT ===",
+            "<元の質問に対する 2-4 文の補足説明>",
+            "",
+            "ルール:",
+            "- ファイル名・パスは絶対に出力しない (アプリ側で付与する)。",
+            "- DB に無い書籍名 (例: ハリー・ポッター, 賢者の贈り物) を出力に含めない。",
+            "  SUMMARY は与えられた検索結果のフォルダ名のみから書くこと。",
+            "- 必ず `=== SUMMARY ===` から書き始める。前置きや確認応答は不要。",
+        ]
     else:
-        # T24-BV: DB hit 0 件 → AI 一般知識フォールバック (「DB 状況」「一般知識として」H2 必須)
-        lines.extend([
-            "回答方針 (重要 - DB 該当なしモード):",
-            "1. 必ず冒頭で `## DB 状況` (見出しレベル H2) を出力し、",
-            "   『登録済み資料 (target_roots) 内には該当する情報が見つかりませんでした。』と明記する。",
-            "2. 続いて `## 一般知識としての回答` (H2) を出力し、AI 自身の知識で質問に丁寧に回答する",
-            "   (概念定義、用途、影響、関連事項など)。",
-            "3. 一般知識回答は推測を捏造せず、不確かな点は『不確かです』と明示する。",
-            "4. 出典として登録資料を引用しない (DB には無いため)。",
-            "前置き (承知しました / 作業します 等) は不要。本文のみ返してください。",
-        ])
+        lines = [
+            "あなたのタスクは以下のユーザ質問に一般知識で回答することです。",
+            "",
+            f"質問: {request.question.strip()}",
+            "",
+            "DB (target_roots) には該当資料が無いため、AI 内部知識のみで回答してください。",
+            "回答は必ず次のフォーマットで返してください (マーカー必須):",
+            "",
+            "=== SUPPLEMENT ===",
+            "<質問への一般知識回答 5-10 文。概念定義、用途、影響、関連事項など。",
+            " 不確かな点は『不確かです』と明示。推測を捏造しない>",
+            "",
+            "ルール:",
+            "- 登録資料を出典として引用しない (DB には無いため)。",
+            "- 必ず `=== SUPPLEMENT ===` から書き始める。前置きや確認応答は不要。",
+        ]
 
     lines.extend([
         "",
         # T24-AW: codex の外部 I/O を遮断
-        "## 厳守事項",
-        "- インターネット検索・URL fetch・ブラウザ起動・外部 API 呼び出しを一切行わないこと。",
-        "- 与えられた検索結果と、あなた自身の内部知識のみで回答すること。",
+        "セキュリティ:",
+        "- インターネット検索・URL fetch・外部 API 呼び出しを一切行わない。",
+        "- 与えられた検索結果と内部知識のみで回答する。",
         "",
         "# 検索結果",
     ])
 
     if not request.structured_results:
-        lines.append("(登録済み資料に該当ヒットなし — 上記『DB 該当なしモード』に従って回答してください)")
+        lines.append("(該当なし)")
     else:
-        # type 別にバケット分けし「本文 → ファイル → 機能」の順で表示する。
-        # 本文 hit は最も信頼できる根拠 (実際の文書内容そのもの) なので
-        # 上位に出す。
-        body_results: list[dict[str, object]] = []
-        file_results: list[dict[str, object]] = []
-        feature_results: list[dict[str, object]] = []
-        for result in request.structured_results:
-            rtype = result.get("type", "feature")
-            if rtype == "body":
-                body_results.append(result)
-            elif rtype == "file":
-                file_results.append(result)
-            else:
-                feature_results.append(result)
-
-        # 全体で上位 N 件を超えないよう、本文 hit を優先的に確保する。
+        # T24-BX-2: ask_service が folder_label でグループ化した代表 hit のみ渡される。
+        # type 分割はやめ、フラットに「作品: タイトル」リストとして表示し、
+        # AI に「これらは要約対象の作品一覧だ」と明示する。
         remaining = MAX_STRUCTURED_RESULTS_IN_PROMPT
         idx = 1
-
-        # --- 本文抜粋セクション (最重要) ---
-        if body_results and remaining > 0:
-            lines.append("")
-            lines.append("## 本文抜粋 (最重要根拠)")
-            for result in body_results[:remaining]:
-                name = result.get("file_name", "(no name)")
-                folder = result.get("folder_label") or "(no folder)"
-                snippet = str(result.get("snippet", "")).strip()
-                # snippet は改行を含む可能性があるので 1 行に丸めず、
-                # インデント付きで複数行表示する。
-                lines.append(f"{idx}. [本文] {name} (フォルダ={folder})")
-                # snippet を最大 4 行に制限して codex prompt 肥大化を防ぐ。
-                for snip_line in snippet.splitlines()[:4]:
-                    lines.append(f"    {snip_line}")
-                idx += 1
-                remaining -= 1
-                if remaining <= 0:
-                    break
-
-        # --- ファイルセクション ---
-        if file_results and remaining > 0:
-            lines.append("")
-            lines.append("## ファイル / フォルダ名ヒット")
-            for result in file_results[:remaining]:
-                name = result.get("file_name", "(no name)")
-                folder = result.get("folder_label") or "(no folder)"
-                match_in = result.get("match_in", "")
-                lines.append(
-                    f"{idx}. [ファイル] {name} "
-                    f"(フォルダ={folder}, ヒット箇所={match_in})"
-                )
-                idx += 1
-                remaining -= 1
-                if remaining <= 0:
-                    break
-
-        # --- 機能セクション ---
-        if feature_results and remaining > 0:
-            lines.append("")
-            lines.append("## 機能 (features) ヒット")
-            for result in feature_results[:remaining]:
-                name = result.get("canonical_name", "(no name)")
-                score = result.get("score", "")
-                file_count = result.get("file_count", "")
-                lines.append(
-                    f"{idx}. [機能] {name} "
-                    f"(score={score}, file_count={file_count})"
-                )
-                idx += 1
-                remaining -= 1
-                if remaining <= 0:
-                    break
+        lines.append("以下は DB から見つかった作品/資料の一覧です (フォルダ名 = タイトル):")
+        lines.append("")
+        for result in request.structured_results[:remaining]:
+            folder = result.get("folder_label") or "(no folder)"
+            name = result.get("file_name", "(no name)")
+            snippet = str(result.get("snippet", "")).strip()
+            lines.append(f"[{idx}] 作品: {folder} (代表ファイル: {name})")
+            # snippet があれば本文抜粋として表示 (最大 3 行)
+            if snippet:
+                for snip_line in snippet.splitlines()[:3]:
+                    lines.append(f"    本文抜粋: {snip_line}")
+            idx += 1
 
     lines.extend(
         [
             "",
-            "# 回答 (ここから日本語で本文のみ。前置き禁止)",
+            "# 回答 (上記フォーマットで日本語のみ。前置き禁止)",
         ]
     )
     return "\n".join(lines)

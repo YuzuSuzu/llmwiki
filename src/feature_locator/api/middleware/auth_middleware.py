@@ -41,6 +41,7 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: 認証スキップ対象パス (prefix 一致)。
 PUBLIC_PATHS: tuple[str, ...] = (
     "/health",
+    "/metrics",  # T24-BJ: Prometheus scrape 用 (NW 層で IP allow-list 推奨)
     "/auth/login",
     "/docs",
     "/openapi.json",

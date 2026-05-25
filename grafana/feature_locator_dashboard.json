@@ -1,0 +1,204 @@
+{
+  "title": "Feature Locator — Overview",
+  "schemaVersion": 38,
+  "version": 1,
+  "tags": ["feature-locator", "ops", "observability"],
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Overview",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Open Incidents — CRITICAL",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 1},
+      "targets": [
+        {"expr": "fl_incidents_open{severity=\"critical\"}", "legendFormat": "critical", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]},
+          "color": {"mode": "thresholds"}
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Open Incidents — HIGH",
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 1},
+      "targets": [{"expr": "fl_incidents_open{severity=\"high\"}", "legendFormat": "high", "refId": "A"}],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}]}
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Open Incidents — MEDIUM",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 1},
+      "targets": [{"expr": "fl_incidents_open{severity=\"medium\"}", "legendFormat": "medium", "refId": "A"}]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Open Incidents — LOW",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 1},
+      "targets": [{"expr": "fl_incidents_open{severity=\"low\"}", "legendFormat": "low", "refId": "A"}]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "ACL Health",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 5},
+      "collapsed": false
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "file_acls / feature_acls rows over time",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+      "targets": [
+        {"expr": "fl_file_acls_rows", "legendFormat": "file_acls", "refId": "A"},
+        {"expr": "fl_feature_acls_rows", "legendFormat": "feature_acls", "refId": "B"}
+      ]
+    },
+    {
+      "id": 12,
+      "type": "text",
+      "title": "L1 ↔ L2 cache divergence (Not Implemented)",
+      "description": "L1 BitMap 取得 API 未実装のため非表示 (TR-DB-9)。観測ダッシュボード v2 で復活予定",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 6},
+      "options": {
+        "mode": "markdown",
+        "content": "## ⚠️ Not Implemented\n\nL1 BitMap (in-process) の取得 API が未実装のため、本パネルは表示されません。\n\nTR-DB-9 (`AclCacheOrchestrator.get_l1_stats()` 追加) で復活します。\n\n暫定対応:\n- 直接 SQL: `SELECT count(*) FROM acl_cache`\n- 関連 Runbook: `doc/runbooks/db_operations.md` UC7"
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Metrics collector errors (last 10m)",
+      "description": "M3 self-health: collector が失敗していると stale metrics を信じてしまうため、必ず監視する",
+      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 14},
+      "targets": [{"expr": "sum(increase(fl_metrics_collect_errors_total[10m])) by (collector)", "legendFormat": "{{collector}}", "refId": "A"}],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}
+        }
+      }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "DB Health",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 14},
+      "collapsed": false
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "DB file size / WAL size",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 15},
+      "targets": [
+        {"expr": "fl_db_file_bytes / 1024 / 1024", "legendFormat": "index.db (MB)", "refId": "A"},
+        {"expr": "fl_wal_file_bytes / 1024 / 1024", "legendFormat": "index.db-wal (MB)", "refId": "B"}
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "body_fts size",
+      "description": "FTS5 trigram インデックス容量 (生 body の 2-5 倍が想定)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 15},
+      "targets": [{"expr": "fl_body_fts_bytes / 1024 / 1024", "legendFormat": "body_fts (MB)", "refId": "A"}]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "files: active vs deleted",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 23},
+      "targets": [
+        {"expr": "fl_files_active", "legendFormat": "active", "refId": "A"},
+        {"expr": "fl_files_deleted", "legendFormat": "deleted", "refId": "B"}
+      ]
+    },
+    {
+      "id": 30,
+      "type": "row",
+      "title": "Capacity",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 31},
+      "collapsed": false
+    },
+    {
+      "id": 31,
+      "type": "gauge",
+      "title": "Disk free (GB)",
+      "description": "<1GB=CRITICAL / <5GB=HIGH / <10GB=MEDIUM",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
+      "targets": [{"expr": "fl_disk_free_bytes / 1024 / 1024 / 1024", "legendFormat": "{{drive}}", "refId": "A"}],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 100,
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "orange", "value": 5}, {"color": "yellow", "value": 10}, {"color": "green", "value": 50}]}
+        }
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "Disk usage % over time",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32},
+      "targets": [{"expr": "(1 - fl_disk_free_bytes / fl_disk_total_bytes) * 100", "legendFormat": "{{drive}} used %", "refId": "A"}]
+    },
+    {
+      "id": 40,
+      "type": "row",
+      "title": "Audit & Sink Health",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 40},
+      "collapsed": false
+    },
+    {
+      "id": 41,
+      "type": "stat",
+      "title": "audit_log silence (hours since last entry)",
+      "description": "audit が止まっている時間。24h 超過は M3 ヘルスチェック発火",
+      "gridPos": {"h": 4, "w": 12, "x": 0, "y": 41},
+      "targets": [{"expr": "(time() - fl_audit_log_last_ts_seconds) / 3600", "legendFormat": "hours silent", "refId": "A"}],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 6}, {"color": "red", "value": 24}]}
+        }
+      }
+    },
+    {
+      "id": 42,
+      "type": "stat",
+      "title": "incident sink emit failures (total)",
+      "description": "incident_logger 自身が壊れた回数。非ゼロは M3 (sink 健全性) 違反",
+      "gridPos": {"h": 4, "w": 12, "x": 12, "y": 41},
+      "targets": [{"expr": "fl_incidents_emit_failed_count_total", "legendFormat": "failed", "refId": "A"}],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}
+        }
+      }
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "audit chain verifications (rate/h)",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 45},
+      "targets": [{"expr": "rate(fl_audit_chain_verified_count_total[1h]) * 3600", "legendFormat": "verifies/h", "refId": "A"}]
+    }
+  ]
+}

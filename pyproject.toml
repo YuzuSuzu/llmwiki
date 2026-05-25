@@ -50,6 +50,8 @@ dependencies = [
   "httpx>=0.27,<1.0",
   # T24-BD (TR-INC-3): incident_logger のクロスプロセス排他制御
   "filelock>=3.13,<4.0",
+  # T24-BJ (TR-DB-8): /metrics エンドポイント export (Prometheus / Grafana 連携)
+  "prometheus-client>=0.20,<1.0",
 ]
 
 [project.optional-dependencies]

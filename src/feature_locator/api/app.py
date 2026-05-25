@@ -42,6 +42,9 @@ from feature_locator.api.handlers import (
     health as health_handler,
 )
 from feature_locator.api.handlers import (
+    metrics as metrics_handler,
+)
+from feature_locator.api.handlers import (
     search as search_handler,
 )
 from feature_locator.api.handlers import (
@@ -313,6 +316,7 @@ def create_app(
 
     # routes
     app.include_router(health_handler.router)
+    app.include_router(metrics_handler.router)  # T24-BJ: /metrics for Prometheus
     app.include_router(auth_handler.router)
     app.include_router(search_handler.router)
     app.include_router(similarity_handler.router)

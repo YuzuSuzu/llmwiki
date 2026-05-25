@@ -1225,87 +1225,12 @@ def search_feature(
     typer.echo(json.dumps(payload, ensure_ascii=False))
 
 
-@app.command("similar-features")
-def similar_features(
-    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
-    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
-) -> None:
-    """類似機能検索 (/similar-features 相当、T10 Phase 4)。"""
-    import json
+# T24-Q: similar-features / impact-analysis / feature-projects は
+# cli_commands/feature_cmds.py に分離。後方互換のための re-export として
+# register() を呼ぶ。挙動互換 (handler / Exit code / JSON 形式) を保持。
+from feature_locator.cli_commands import feature_cmds as _feature_cmds_module  # noqa: E402
 
-    from feature_locator.application.impact_service import (
-        impact_service_from_db_path,
-    )
-
-    _ensure_basic_logging()
-    service = impact_service_from_db_path(db_path)
-    try:
-        similars = service.get_similar_features(feature_id)
-    except LookupError as exc:
-        typer.echo(f"similar-features: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    typer.echo(
-        json.dumps(
-            {"feature_ref": feature_id, "similar_features": similars},
-            ensure_ascii=False,
-        )
-    )
-
-
-@app.command("impact-analysis")
-def impact_analysis(
-    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
-    requesting_sid: str | None = typer.Option(
-        None, "--sid", help="NFR-S-10 visibility filter 用 SID"
-    ),
-    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
-) -> None:
-    """影響範囲調査 (/impact-analysis 相当、T10 Phase 4)。"""
-    import json
-
-    from feature_locator.application.impact_service import (
-        impact_report_to_json,
-        impact_service_from_db_path,
-    )
-
-    _ensure_basic_logging()
-    acl_service: object | None = None
-    if requesting_sid is not None:
-        from feature_locator.application.acl_service import acl_services_from_db_path
-
-        acl_service = acl_services_from_db_path(
-            str(db_path) if db_path else None
-        ).query_service
-
-    service = impact_service_from_db_path(db_path, acl_query_service=acl_service)
-    try:
-        report = service.analyze(feature_id, requesting_sid=requesting_sid)
-    except LookupError as exc:
-        typer.echo(f"impact-analysis: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    typer.echo(json.dumps(impact_report_to_json(report), ensure_ascii=False))
-
-
-@app.command("feature-projects")
-def feature_projects(
-    feature_id: str = typer.Argument(..., help="feature_id か canonical_name"),
-    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
-) -> None:
-    """機能 → プロジェクト逆引き (/feature-projects 相当、T10 Phase 4)。"""
-    import json
-
-    from feature_locator.application.impact_service import (
-        impact_service_from_db_path,
-    )
-
-    _ensure_basic_logging()
-    service = impact_service_from_db_path(db_path)
-    try:
-        result = service.get_project_labels(feature_id)
-    except LookupError as exc:
-        typer.echo(f"feature-projects: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
-    typer.echo(json.dumps(result, ensure_ascii=False))
+_feature_cmds_module.register(app)
 
 
 @app.command("ask")
@@ -1482,159 +1407,14 @@ def _mask_sid(sid: str | None) -> str:
 
 
 # T24-BP-a: user-add / user-list / user-disable / user-totp-reset は
-# cli_commands/admin_cmds.py に分離。migrate-totp は規模大 + DPAPI 判定の都合で
-# cli.py に残置。
+# cli_commands/admin_cmds.py に分離。
+# T24-Q: migrate-totp も cli_commands/migrate_cmds.py に分離 (規模 ~150 行、
+# DPAPI/Fake provider 判定ロジック含めて挙動互換のまま re-export)。
 from feature_locator.cli_commands import admin_cmds as _admin_cmds_module  # noqa: E402
+from feature_locator.cli_commands import migrate_cmds as _migrate_cmds_module  # noqa: E402
+
 _admin_cmds_module.register(app)
-
-
-@app.command("migrate-totp")
-def migrate_totp(
-    db_path: Path | None = typer.Option(None, "--db", help="DB ファイルパス上書き"),
-    dry_run: bool = typer.Option(
-        True,
-        "--dry-run/--apply",
-        help=(
-            "--apply で実 DB 更新 (R2-C-1: 既定 True=dry-run、誤実行で全 TOTP "
-            "上書きを防止)"
-        ),
-    ),
-    force: bool = typer.Option(
-        False,
-        "--force",
-        help=(
-            "--apply 時の確認プロンプトを省略する (非対話自動化用、"
-            "R2-C-1 厳守: スクリプトからの誤実行は避けること)"
-        ),
-    ),
-    allow_fake_provider: bool = typer.Option(
-        False,
-        "--allow-fake-provider",
-        help=(
-            "DPAPI 不在環境で FakeCredentialProvider 利用を許容する "
-            "(R2-C-1: 既定 False。本番 DB に静的 XOR キーでラップした値を "
-            "書き込まないための安全装置。dev/CI で意図的に上書きする場合のみ)"
-        ),
-    ),
-) -> None:
-    """既存 ``users.totp_secret`` を DPAPI ラップ済形式に一括変換する (AUD-C-1)。
-
-    R2-C-1: 既定で ``--dry-run`` (副作用なし) に変更。``--apply`` で実 DB
-    反映するが、``DpapiCredentialProvider`` が利用できない環境 (= pywin32
-    不在 → ``FakeCredentialProvider`` フォールバック) では静的 XOR キーで
-    ラップされた値を本番 DB に書き込んでしまうため、``--apply`` を完全に
-    拒否する (``--allow-fake-provider`` を明示しない限り)。
-
-    NFR-S-23 移行用ワンショット。Base32 平文 (20〜32 文字、A-Z2-7) と
-    判定された行のみ wrap し、既に DPAPI ラップ済 (base64 文字列) と
-    思われる行はスキップする。判定は heuristic (Base32 文字集合) +
-    DPAPI unwrap 試行による。
-    """
-    import json
-    import logging
-    import re
-
-    from feature_locator.application.admin.user_admin_service import (
-        _default_totp_secret_storage,
-    )
-    from feature_locator.db.connection import create_app_engine, get_default_db_path
-    from feature_locator.infrastructure.credential.dpapi_provider import (
-        DpapiCredentialProvider,
-        FakeCredentialProvider,
-    )
-
-    _ensure_basic_logging()
-    logger = logging.getLogger(__name__)
-    storage = _default_totp_secret_storage()
-    target_db = str(db_path) if db_path else get_default_db_path()
-
-    # R2-C-1: Fake provider 検知ガード。--apply かつ DPAPI 不在の場合は拒否。
-    # storage._provider を直接見ずに型判定するため、infrastructure 層の
-    # DpapiCredentialProvider をインスタンス化試行する (失敗 = Fake 経路)。
-    provider = getattr(storage, "_provider", None)
-    is_fake = isinstance(provider, FakeCredentialProvider)
-    if not is_fake and not isinstance(provider, DpapiCredentialProvider):
-        # 第三 provider 実装 (テスト等) は明示許容のみ受け入れる。
-        is_fake = True
-    if not dry_run and is_fake and not allow_fake_provider:
-        logger.error(
-            "migrate-totp aborted: DPAPI provider unavailable; "
-            "static XOR key would be persisted to production DB",
-            extra={"db_path": target_db},
-        )
-        typer.echo(
-            "migrate-totp: aborted. DPAPI (pywin32) is not available; "
-            "running --apply would write FakeCredentialProvider-wrapped "
-            "values (static XOR key) to the DB. Install pywin32 or pass "
-            "--allow-fake-provider for dev/CI explicit override.",
-            err=True,
-        )
-        raise typer.Exit(code=3)
-
-    # R2-C-1: --apply 時は確認プロンプト (--force で省略可)。
-    if not dry_run and not force:
-        typer.confirm(
-            "migrate-totp: 既存 TOTP 全件を DPAPI ラップ済形式に変換します。続行しますか?",
-            abort=True,
-        )
-
-    engine = create_app_engine(target_db)
-    base32_re = re.compile(r"^[A-Z2-7]{16,64}={0,6}$")
-
-    from sqlalchemy import text
-
-    migrated = 0
-    skipped = 0
-    failed: list[int] = []
-    with engine.begin() as conn:
-        rows = conn.execute(
-            text("SELECT user_id, totp_secret FROM users WHERE totp_secret IS NOT NULL")
-        ).fetchall()
-        for row in rows:
-            user_id = int(row[0])
-            value = str(row[1])
-            # 既に DPAPI ラップ済か判定: unwrap が成功すれば skip。
-            try:
-                storage.retrieve(value)
-                skipped += 1
-                continue
-            except (ValueError, RuntimeError):
-                # unwrap 失敗 = 平文 Base32 と推定
-                pass
-            if not base32_re.match(value):
-                # Base32 でもなく unwrap もできない → 不正値、手動対応必要。
-                failed.append(user_id)
-                continue
-            if dry_run:
-                migrated += 1
-                continue
-            wrapped = storage.store(value)
-            conn.execute(
-                text(
-                    "UPDATE users SET totp_secret = :s, "
-                    "updated_at = CURRENT_TIMESTAMP WHERE user_id = :u"
-                ),
-                {"s": wrapped, "u": user_id},
-            )
-            migrated += 1
-
-    typer.echo(
-        json.dumps(
-            {
-                "dry_run": dry_run,
-                "migrated": migrated,
-                "skipped_already_wrapped": skipped,
-                "failed_user_ids": failed,
-                "db_path": target_db,
-                "provider": (
-                    "fake" if is_fake else "dpapi"
-                ),
-            },
-            ensure_ascii=False,
-        )
-    )
-    if failed:
-        raise typer.Exit(code=2)
+_migrate_cmds_module.register(app)
 
 
 # T24-BP-a: user-totp-reset も admin_cmds.py に分離済 (上の register 呼出に含まれる)

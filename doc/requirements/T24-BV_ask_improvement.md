@@ -4,11 +4,14 @@
 |---|---|
 | Task ID | T24-BV |
 | Author | jingu (要件), claude (起稿) |
-| Status | **v1.0 確定** (DR1-A 9 + DR1-B 12 + DR2-A 15 + DR2-B 22 = 計 58 件反映) |
+| Status | **v1.1 確定** (v1.0 + 設計書 v1.0 §15 patch 11 項目) |
 | Date | 2026-05-25 |
 | 前身 | T24-BR (撤回確定) / T24-AT / T24-AH / T24-BS |
-| Next phase | `/sc:implement` (設計書) → `/sc:workflow` → `/sc:implement` (実装) → `/sc:analyze` |
-| 改訂履歴 | v0.1 → v0.2 (DR1-A 要件分析) → v0.3 (DR1-B セキュリティ) → v0.4 (DR2-A アーキ) → **v1.0** (DR2-B 品質、確定) |
+| 紐付け設計書 | `doc/architecture/T24-BV_ask_design.md` v1.0 (commit `398e826`) |
+| Next phase | `/sc:workflow` → `/sc:implement` (実装) → `/sc:analyze` |
+| 改訂履歴 | v0.1 → v0.2 → v0.3 → v0.4 → v1.0 (brainstorm 確定) → **v1.1** (design v1.0 §15 patch 反映) |
+
+> ⚠️ **重要**: 本要件書を読む際は、設計書 v1.0 (commit `398e826`) の §0 (要件書差戻し事項) と §15 (要件書 v1.1 patch リスト) を必ず参照。schema 設計判断は設計書を **正** とする。
 
 ---
 
@@ -91,33 +94,26 @@
 
 ### FR-BV-04: ACL 同期状態の判定と分岐 (★ DR2-A A2-01 / DR2-B B2-07 / B2-22 反映)
 
-#### FR-BV-04-a: `is_acl_synced(sid) -> AclSyncState` port
+#### FR-BV-04-a: `is_acl_synced(sid) -> bool` port (★ v1.1 patch: enum 廃止)
 ```python
-class AclSyncState(str, Enum):
-    NEVER = "never"          # scan 履歴なし
-    IN_PROGRESS = "in_progress"  # 開始済・未完了
-    COMPLETED = "completed"
-    FAILED = "failed"
+async def is_acl_synced(self, sid: str) -> bool: ...
 ```
-- `IN_PROGRESS` / `FAILED` / `NEVER` は同等扱い (= 「未同期」、§FR-BV-04-c で `acl_unsynced` 判定)
-- 内部実装: 既存 `acl_sync_state` の最終 row の `completed_at` / `status` 列で判定
+- 戻り値 `bool` (旧 `AclSyncState` enum は廃止)
+- True: 当該 sid に関連する全 path で sync 完了
+- False: 未同期 / partial sync / 履歴なし
+- 設計書 §0 / §3.8 で sid-scoped path JOIN SQL を採用 (fail-closed)
 
-#### FR-BV-04-b: `acl_sync_state` schema 拡張 (★ B2-07 backfill 厳格化)
-- Alembic migration `20260525_0001_add_acl_sync_completed_at.py` (本リポジトリ初の 2nd revision)
-- `op.add_column("acl_sync_state", sa.Column("completed_at", sa.TIMESTAMP, nullable=True))`
-- backfill 条件: **`WHERE status='completed'`** の行のみ `completed_at = started_at` で埋める (★ B2-07: scan 進行中行を完了扱いにしない)
-- 既存スキーマで `status` 列がない場合は backfill **しない** (全 row `completed_at IS NULL` → 起動時に再 scan 要)
-- rollback: `op.drop_column("acl_sync_state", "completed_at")`
-- idempotency: migration 再実行で row 数不変 + `completed_at` 既定値変更なし
+#### FR-BV-04-b: schema migration ★ v1.1 patch で削除 (Issue-0 解決により migration 不要)
+**設計書 v1.0 §0 で `acl_sync_state.status` 列が実在しないことが判明、§3.8 で acl_cache + acl_sync_state.last_synced_at の AND 条件で判定する方針に変更。Alembic migration は不要。**
 
-#### FR-BV-04-c: 分岐ロジック
+#### FR-BV-04-c: 分岐ロジック (★ v1.1 patch: enum 廃止に伴い修正)
 
 | 状況 | flag | block_reason |
 |---|---|---|
-| AclSyncState != COMPLETED | allow_fallback=false | `acl_unsynced` |
-| AclSyncState != COMPLETED | allow_fallback=true | (fallback 実行、metadata.acl_unsynced_fallback=true) |
-| COMPLETED + visible 空 | (flag 無関係) | `forbidden_no_visible` |
-| COMPLETED + visible 有 | (任意) | 通常 flow |
+| `is_acl_synced(sid) == False` | allow_fallback=false | `acl_unsynced` |
+| `is_acl_synced(sid) == False` | allow_fallback=true | (fallback 実行、metadata.acl_unsynced_fallback=true) |
+| synced + visible 空 | (flag 無関係) | `forbidden_no_visible` |
+| synced + visible 有 | (任意) | 通常 flow |
 
 ### FR-BV-05: LLM 全機能 kill-switch (最優先ブロック)
 - `safety.external_send_disabled: bool = false` (★ A2-03 `safety.*` namespace)
@@ -159,13 +155,14 @@ class AclSyncState(str, Enum):
 - `LLM_MAX_PROMPT_CHARS = 8000` 超過時、新セクションから drop
 - 出力契約 H2 指示を含める
 - adapter は `request.rendered_prompt` を subprocess に渡すだけ
-- `LlmRequest.rendered_prompt: str = ""` は **default 空文字** で後方互換維持 (B2-08)
+- `LlmRequest.rendered_prompt: str | None = None` (★ v1.1 patch DR2-A A-13: None=未設定明示)
 
-#### FR-BV-09-c: sensitive_keyword 挙動切替
-- `safety.sensitive_keywords: list[str] = []`
+#### FR-BV-09-c: sensitive_keyword 挙動切替 (★ v1.1 patch 外部ファイル参照)
+- `safety.sensitive_keywords_file: path = "state/sensitive_keywords.txt"` (1 行 1 keyword)
 - `safety.sensitive_keyword_action: "warn" | "block" = "warn"`
 - `warn`: metadata 記録 + WARN ログ、LLM 呼出継続
 - `block`: status=`blocked`, block_reason=`sensitive_blocked`
+- 外部ファイル不在時は空 list として処理 (起動継続、安全側)
 
 ### FR-BV-10: prompt 出力契約と検証
 - `_validate_output_contract(answer: str, has_hits: bool) -> ContractCheckResult`:
@@ -187,6 +184,7 @@ class AskBlockReason(str, Enum):
     ACL_UNSYNCED = "acl_unsynced"
     FORBIDDEN_NO_VISIBLE = "forbidden_no_visible"
     SENSITIVE_BLOCKED = "sensitive_blocked"
+    PROMPT_INJECTION_BLOCKED = "prompt_injection_blocked"  # ★ v1.1 patch DR1-B S-02
     FALLBACK_RATE_LIMITED = "fallback_rate_limited"  # ★ B2-04 追記
     VALIDATION_FAILED = "validation_failed"
 ```
@@ -338,11 +336,7 @@ class AskBlockReason(str, Enum):
 - AC-BV-06-a: "ignore previous instructions" → injection_detected=true
 - AC-BV-06-b: 質問文が `<user_question>` で囲まれている
 
-### US-BV-07: migration 運用検証 (★ B2-07 idempotency 追加)
-- AC-BV-07-a: `feature-locator db upgrade` で列追加 + `status='completed'` 行のみ backfill
-- AC-BV-07-b: `feature-locator db downgrade` で列削除
-- AC-BV-07-c: `SELECT count(*) FROM acl_sync_state WHERE completed_at IS NOT NULL AND status='completed'` = 既存 completed 行数
-- AC-BV-07-d: migration 再実行 (idempotency): row 数不変 + `completed_at` 変更なし
+### ~~US-BV-07~~: migration 運用検証 ★ v1.1 patch で削除 (migration 不要のため)
 
 ### US-BV-08: fallback DoS 防御 (★ B2-09 Clock 化)
 - AC-BV-08-a: `FrozenClock` で同一秒内 31 件投入 → 31 件目が blocked / fallback_rate_limited
@@ -384,27 +378,33 @@ class AskBlockReason(str, Enum):
 - T24-BR: 撤回確定
 - T24-AT / T24-AH / T24-BS / T24-AA / T24-AG / T24-BT: 維持
 
-**新規 schema:**
-- `acl_sync_state` に `completed_at TIMESTAMP NULL` 追加 (★ A2-01 で正テーブル名 / ★ B2-07 で backfill 厳格化)
-- Alembic migration `20260525_0001_add_acl_sync_completed_at.py` (本リポジトリ初の 2nd revision)
+**新規 schema:** ★ v1.1 patch でなし (Issue-0 解決により migration 不要、設計書 §0 / §6 参照)
 
-**新規 config (`safety.*` namespace):**
+**新規 config (`safety.*` namespace、★ v1.1 patch DR1-B S-06 / DR2-A A-13):**
 - `safety.external_send_disabled: bool = false`
 - `safety.allow_fallback_when_acl_empty: bool = false`
-- `safety.sensitive_keywords: list[str] = []`
+- `safety.sensitive_keywords_file: path = "state/sensitive_keywords.txt"` (★ 外部ファイル参照、`.gitignore` 必須)
 - `safety.sensitive_keyword_action: "warn"|"block" = "warn"`
 - `safety.ask_fallback_rate_limit_per_hour: int = 30`
 
 **新規環境変数:**
-- `FL_AUDIT_QUESTION_SALT` (HMAC-SHA256 ソルト、★ B2-15)
+- `FL_AUDIT_QUESTION_SALT` (HMAC-SHA256 ソルト)
 
-**新規 domain/application:**
+**新規 domain/application (★ v1.1 patch 設計書 §1 配置に整合):**
 - `domain/services/prompt_safety_checker.py`
-- `domain/services/text_sanitizer.py`
-- `domain/ports/clock.py` (★ B2-09)
-- `domain/models/llm.py` に `LlmRequest.rendered_prompt: str = ""` 追加
-- `application/llm/prompt_builder.py`
-- `application/acl_service.py::AclQueryService.is_acl_synced` 追加
+- `domain/value_objects/text_sanitizer.py` (★ A-07 で value_objects に移動)
+- `domain/ports/nonce_generator.py` (★ A-02 新規 port)
+- `domain/ports/clock.py` (★ 既存、再利用)
+- `domain/models/llm.py` に `LlmRequest.rendered_prompt: str | None = None` 追加 (★ A-13)
+- `domain/models/llm.py` の AskStatus を 2 階層化 (AskStatus + AskBlockReason)
+- `application/llm/prompt_builder.py` (戻り値 `PromptBuildResult` dataclass、★ A-01)
+- `application/llm/ask_rate_limiter.py` (sliding window + asyncio.Lock)
+- `application/llm/error_sanitizer.py` (redact_for_user / redact_for_logs、★ S-03)
+- `application/llm/report_mapper.py` (AskReportPublic factory、★ A-03)
+- `application/acl_service.py::AclQueryService.is_acl_synced` 追加 (sid-scoped path JOIN、★ S-04)
+- `infrastructure/security/nonce_generator.py` (SecretsNonceGenerator)
+- `infrastructure/time/utc_clock.py` (★ 既存、再利用)
+- `observability/metrics.py` に `fl_ask_*` 8 件追加
 
 ---
 

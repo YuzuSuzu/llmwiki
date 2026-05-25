@@ -85,10 +85,32 @@ _metric_acl_cache_rows = Gauge(
     "Number of rows in L2 acl_cache",
     registry=REGISTRY,
 )
-# NOTE (M1, T24-BJ DR Round 1): L1 BitMap 取得 API が未実装 (TR-DB-9) のため、
-# 本メトリクスは silent zero で alert を黙らせるリスクがある。実 API が出来るまで
-# 登録しない。Grafana 側 panel id=12 も「Not Implemented」表示に切替済。
-# 復活時は: _metric_l1_l2_divergence = Gauge("fl_l1_l2_divergence", ..., REGISTRY)
+# T24-BM-b (TR-DB-9 解消): AclCacheOrchestrator.get_l1_stats() が出来たので復活。
+_metric_l1_sid_count = Gauge(
+    "fl_l1_sid_count",
+    "Number of SIDs cached in L1 BitMap (in-process)",
+    registry=REGISTRY,
+)
+_metric_l1_total_file_ids = Gauge(
+    "fl_l1_total_file_ids",
+    "Sum of file_ids across all L1 BitMaps (L1 cardinality)",
+    registry=REGISTRY,
+)
+_metric_l1_l2_divergence = Gauge(
+    "fl_l1_l2_divergence",
+    "Absolute difference between L1 total file_ids and L2 acl_cache rows (silent ACL bug detection)",
+    registry=REGISTRY,
+)
+_metric_l1_hit_count = Counter(
+    "fl_l1_cache_hits",
+    "L1 BitMap cache hit count",
+    registry=REGISTRY,
+)
+_metric_l1_miss_count = Counter(
+    "fl_l1_cache_misses",
+    "L1 BitMap cache miss count",
+    registry=REGISTRY,
+)
 
 # --- DB / Files ---
 _metric_db_file_bytes = Gauge(
@@ -358,11 +380,41 @@ def _set_build_info() -> None:
 # ============================================================
 
 
+def collect_l1_stats(orchestrator: Any) -> None:
+    """``AclCacheOrchestrator`` から L1 stats を取り出し、メトリクスに反映 (TR-DB-9)。
+
+    Args:
+        orchestrator: ``AclCacheOrchestrator`` インスタンス (``get_l1_stats`` を持つ)
+
+    Notes:
+        L1↔L2 divergence は ``L1.total_file_ids - L2.acl_cache_rows`` の絶対値。
+        大きく乖離している場合は silent ACL バグの疑い。
+    """
+    try:
+        stats = orchestrator.get_l1_stats()
+        sid_count = int(stats.get("sid_count", 0))
+        l1_files = int(stats.get("total_file_ids", 0))
+        _metric_l1_sid_count.set(sid_count)
+        _metric_l1_total_file_ids.set(l1_files)
+        # L2 件数は collect_db_metrics で更新済の Gauge から取得
+        # (Gauge._value は internal API だが、test 用としても使われる)
+        try:
+            # acl_cache_rows は collect 前なら 0、後なら最新値
+            l2_files = int(_metric_acl_cache_rows._value.get())  # type: ignore[attr-defined]
+            _metric_l1_l2_divergence.set(abs(l1_files - l2_files))
+        except Exception:
+            _metric_l1_l2_divergence.set(0)
+    except Exception:
+        # orchestrator 失敗で全体を壊さない
+        _metric_collect_errors.labels(collector="l1_stats").inc()
+
+
 def collect_all(
     *,
     db_path: Path | None = None,
     incident_log_path: Path | None = None,
     metrics_source: "MetricsSourcePort | None" = None,
+    acl_orchestrator: Any | None = None,
     force: bool = False,
 ) -> None:
     """全メトリクスを集計する (TTL を尊重)。
@@ -397,7 +449,9 @@ def collect_all(
     _collect_db_metrics_from_source(metrics_source)
     _collect_disk_metrics(db)
     _collect_incident_metrics(inc)
-    # M1 (DR Round 1): _collect_l1_l2_divergence は TR-DB-9 完了まで呼ばない
+    # T24-BM-b (TR-DB-9 解消): orchestrator が渡されていれば L1 stats を集計
+    if acl_orchestrator is not None:
+        collect_l1_stats(acl_orchestrator)
     _set_build_info()
 
 

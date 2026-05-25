@@ -134,3 +134,20 @@ class AclCacheOrchestrator:
             )
         # L1 は file 粒度を持たないため、全 SID 影響と見なし invalidate_all。
         self._l1.invalidate_all()
+
+    def get_l1_stats(self) -> dict[str, int]:
+        """L1 BitMap の統計を取得する (T24-BM-b / TR-DB-9)。
+
+        Returns:
+            ``{"sid_count": N, "total_file_ids": M, "hit_count": H, "miss_count": K}``
+
+        Notes:
+            観測系 (``observability/metrics.py``) からのみ呼ぶ前提。
+            戻り値は snapshot で、書込側との race は許容する。
+        """
+        return {
+            "sid_count": self._l1.size(),
+            "total_file_ids": self._l1.total_file_ids(),
+            "hit_count": self._l1.hit_count,
+            "miss_count": self._l1.miss_count,
+        }

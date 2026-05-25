@@ -149,6 +149,41 @@ def test_build_info_set() -> None:
     assert "fl_build_info{" in text
 
 
+def test_collect_l1_stats_from_orchestrator() -> None:
+    """T24-BM-b (TR-DB-9): orchestrator から L1 stats を取得してメトリクスに反映。"""
+
+    class FakeOrchestrator:
+        def get_l1_stats(self) -> dict[str, int]:
+            return {
+                "sid_count": 7,
+                "total_file_ids": 1234,
+                "hit_count": 100,
+                "miss_count": 5,
+            }
+
+    metrics.collect_l1_stats(FakeOrchestrator())
+    payload, _ = metrics.render_latest()
+    text = payload.decode("utf-8")
+    assert "fl_l1_sid_count 7.0" in text
+    assert "fl_l1_total_file_ids 1234.0" in text
+    # L1 1234 vs L2 (前テストで設定された値) との絶対差が divergence
+    assert "fl_l1_l2_divergence " in text
+
+
+def test_collect_l1_stats_handles_orchestrator_failure() -> None:
+    """orchestrator が例外を投げても collect_errors を increment して続行。"""
+
+    class BrokenOrchestrator:
+        def get_l1_stats(self) -> dict[str, int]:
+            raise RuntimeError("intentional")
+
+    # 例外が呼出側に伝播しない
+    metrics.collect_l1_stats(BrokenOrchestrator())
+    payload, _ = metrics.render_latest()
+    text = payload.decode("utf-8")
+    assert 'fl_metrics_collect_errors_total{collector="l1_stats"}' in text
+
+
 def test_increment_emit_failed_counter() -> None:
     """increment_emit_failed() で counter がインクリメントされる。"""
     metrics.collect_all(force=True)

@@ -163,6 +163,18 @@ class L1BitmapCache:
         """現在の格納 SID 数。"""
         return len(self._store)
 
+    def total_file_ids(self) -> int:
+        """全 SID にまたがる BitMap 内の累積 file_id 件数 (T24-BM-b)。
+
+        L1↔L2 divergence メトリクス (TR-DB-9) の入力。BitMap の `len()` は
+        含まれる file_id 数を返すため、これを全 SID で SUM する。
+
+        Notes:
+            TTL 切れエントリは含めない。スレッドセーフではないため、
+            観測系から呼ぶ場合は race を許容する (前回値で十分)。
+        """
+        return sum(len(e.bitmap) for e in self._store.values())
+
     async def get_or_build(
         self,
         sid: str,

@@ -92,3 +92,8 @@ site/
 
 # Playwright MCP セッション一時ファイル (T24-C verification artifacts)
 .playwright-mcp/
+
+# T24-BM-a: プレゼン生成物 (PowerPoint バイナリ)
+# Gemini Canvas でエクスポートされた .pptx は diff 不可なため除外
+# 構成案 (.md) は docs/presentations/0*_*.md として版管理する
+docs/presentations/*.pptx

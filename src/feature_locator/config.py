@@ -156,6 +156,24 @@ class AuthConfig:
 
 
 @dataclass(frozen=True)
+class SafetyConfig:
+    """``safety`` セクション (T24-BW-1)。
+
+    LLM 外部送信の kill-switch + 関連セーフティ設定。
+
+    Attributes:
+        external_send_disabled: ``True`` で codex_cli / openai_api / embedded
+            mode の外部 LLM 呼出を **runtime で完全ブロック** する (NFR-S-02
+            強化)。インシデント対応時に config 1 行で egress を即時停止可能。
+            既定 ``False`` (通常運用)。``True`` 時は audit_log に
+            ``status='kill_switch'`` で記録されてユーザには
+            ``not_available`` 応答が返る。
+    """
+
+    external_send_disabled: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     """設定ファイルのトップレベル構造。"""
 
@@ -165,6 +183,7 @@ class Config:
     conversion: ConversionConfig = field(default_factory=ConversionConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
 
 
 def _coerce_target_roots(raw: list[dict[str, Any]] | None) -> tuple[TargetRoot, ...]:
@@ -376,7 +395,30 @@ def load_config(path: Path) -> Config:
         conversion=_coerce_conversion(raw.get("conversion")),
         llm=_coerce_llm(raw.get("llm")),
         auth=_coerce_auth(raw.get("auth")),
+        safety=_coerce_safety(raw.get("safety")),
     )
+
+
+def _coerce_safety(raw: dict[str, Any] | None) -> SafetyConfig:
+    """``safety`` セクションを変換する (T24-BW-1、省略可)。
+
+    環境変数オーバーライド: ``FL_LLM_EXTERNAL_SEND_DISABLED=true`` で
+    config.yaml を編集せず runtime で kill-switch を有効化可能 (緊急対応用)。
+    """
+    env_kill = os.environ.get("FL_LLM_EXTERNAL_SEND_DISABLED", "").strip().lower()
+    env_killed = env_kill in ("1", "true", "yes", "on")
+    if raw is None:
+        return SafetyConfig(external_send_disabled=env_killed)
+    if not isinstance(raw, dict):
+        raise ValueError("config.safety must be a mapping")
+    yaml_killed = raw.get("external_send_disabled", False)
+    if not isinstance(yaml_killed, bool):
+        raise ValueError(
+            "config.safety.external_send_disabled must be bool, got "
+            f"{type(yaml_killed).__name__}"
+        )
+    # 環境変数で true ならそれが最優先 (緊急時の上書き)
+    return SafetyConfig(external_send_disabled=env_killed or yaml_killed)
 
 
 def _coerce_auth(raw: dict[str, Any] | None) -> AuthConfig:

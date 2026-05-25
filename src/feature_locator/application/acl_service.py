@@ -14,7 +14,7 @@ import-linter 整合:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -360,13 +360,26 @@ class AclQueryService:
         *,
         orchestrator: AclCacheOrchestrator,
         gateway: SqlAlchemyAclGateway,
+        drift_filter: Callable[[], set[int]] | None = None,
     ) -> None:
-        """初期化。"""
+        """初期化。
+
+        Args:
+            drift_filter: T24-BW-5。``acl_sync_state.drift_detected=1`` の
+                file_id 集合を返す callable (optional)。指定があれば
+                ``get_visible_file_ids`` の結果から除外する。
+                None の場合は filter を適用しない (既存挙動)。
+        """
         self._orch = orchestrator
         self._gw = gateway
+        self._drift_filter = drift_filter
 
     async def get_visible_file_ids(self, sid: str) -> set[int]:
         """指定 SID の可視 file_id 集合を返す (3 層キャッシュ越し)。
+
+        T24-BW-5: ``drift_filter`` が DI されていれば、ACL 同期未完了
+        (drift_detected=1) のファイルを除外する。ACL 変更後に scan が
+        まだ走っていない期間のリーク防止。
 
         Raises:
             AclResolutionError: Fail Closed (NFR-S-12)。
@@ -374,7 +387,29 @@ class AclQueryService:
         if not sid:
             raise ValueError("sid must not be empty")
         bm: BitMap = await self._orch.resolve_visible_file_ids(sid)
-        return set(bm)
+        visible = set(bm)
+        if self._drift_filter is not None:
+            try:
+                drifted = self._drift_filter()
+                if drifted:
+                    before = len(visible)
+                    visible -= drifted
+                    if before != len(visible):
+                        logger.info(
+                            "acl drift filter applied",
+                            extra={
+                                "sid": sid,
+                                "removed": before - len(visible),
+                            },
+                        )
+            except Exception as exc:
+                # drift filter 失敗時は fail-safe で素の集合を返す
+                # (本来の ACL 結果を維持、追加フィルタは諦める)
+                logger.warning(
+                    "drift filter failed; returning unfiltered visible set",
+                    extra={"sid": sid, "error": str(exc)[:120]},
+                )
+        return visible
 
     async def check_file_access(self, sid: str, file_id: int) -> bool:
         """1 ファイルだけの可視性。"""

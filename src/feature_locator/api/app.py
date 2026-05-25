@@ -171,6 +171,7 @@ def _build_ask_services(
     acl_query_service: Any,
     audit_service: Any,
     acl_enforce: bool = True,
+    external_send_disabled: bool = False,
 ) -> AskServices:
     """``AskServices`` を組み立てる (T14 Phase 8)。
 
@@ -180,6 +181,9 @@ def _build_ask_services(
     H-2: ``llm_cfg.min_response_latency_sec`` を ``AskServiceConfig`` に
     伝播させ、本番校正用 env (``FL_LLM_MIN_RESPONSE_LATENCY_SEC``) を
     AskService.timing padding まで届ける。
+
+    T24-BW-1: ``external_send_disabled`` を AskService へ伝播し、
+    kill-switch を起動できるようにする。
     """
     adapter = _build_llm_adapter(llm_cfg)
     if llm_cfg is None:
@@ -197,6 +201,7 @@ def _build_ask_services(
         audit_service=audit_service,
         config=cfg,
         acl_enforce=acl_enforce,
+        external_send_disabled=external_send_disabled,
     )
 
 
@@ -206,6 +211,7 @@ def _build_container(
     *,
     totp_required: bool = True,
     acl_enforce: bool = True,
+    external_send_disabled: bool = False,
 ) -> AppContainer:
     """各サービスを 1 つの DB パスで束ねた ``AppContainer`` を作る。
 
@@ -241,6 +247,7 @@ def _build_container(
         acl_query_service=acl_services.query_service,
         audit_service=audit_services.audit_service,
         acl_enforce=acl_enforce,
+        external_send_disabled=external_send_disabled,
     )
     return AppContainer(
         auth_services=auth_services,
@@ -320,11 +327,16 @@ def create_app(
         acl_enforce = (
             config.auth.acl_enforce if config is not None else False
         )
+        # T24-BW-1: safety.external_send_disabled (kill-switch)
+        external_send_disabled = (
+            config.safety.external_send_disabled if config is not None else False
+        )
         container = _build_container(
             resolved_db,
             llm_cfg=llm_cfg,
             totp_required=totp_required,
             acl_enforce=acl_enforce,
+            external_send_disabled=external_send_disabled,
         )
 
     app = FastAPI(title=title, version=version)

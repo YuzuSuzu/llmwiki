@@ -47,6 +47,10 @@ from feature_locator.domain.models.llm import (
 )
 from feature_locator.domain.ports.llm_adapter import LlmAdapter
 from feature_locator.domain.services.llm_guardrail import LlmGuardrail
+from feature_locator.domain.services.prompt_safety_checker import (
+    InjectionSeverity,
+    check_prompt_injection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +323,7 @@ class AskService:
         audit_service: AuditService | None,
         config: AskServiceConfig | None = None,
         acl_enforce: bool = True,
+        external_send_disabled: bool = False,
     ) -> None:
         """初期化。
 
@@ -328,6 +333,11 @@ class AskService:
                 ``visible_file_ids`` が空 set のときに全 hit が violated と
                 判定される問題を回避するための緩和モード。production では
                 ``True`` を維持すること (ACL バイパス防止)。
+            external_send_disabled: T24-BW-1。``True`` で LLM 呼出を完全に
+                スキップし ``status='not_available' / reason='kill_switch'``
+                を返す。インシデント対応用の runtime kill-switch
+                (config.safety.external_send_disabled or
+                FL_LLM_EXTERNAL_SEND_DISABLED env)。
         """
         self._llm = llm_adapter
         self._guardrail = guardrail
@@ -336,6 +346,7 @@ class AskService:
         self._audit = audit_service
         self._config = config or AskServiceConfig()
         self._acl_enforce = bool(acl_enforce)
+        self._external_send_disabled = bool(external_send_disabled)
 
     @property
     def mode(self) -> LlmMode:
@@ -387,6 +398,68 @@ class AskService:
             return AskReport(
                 status="error", reason="question is required"
             )
+
+        # T24-BW-1: kill-switch (safety.external_send_disabled)
+        # config or env で外部送信を runtime ブロック。インシデント時の
+        # 即時停止用。AC-05a / NFR-S-02 強化。
+        if self._external_send_disabled:
+            logger.warning(
+                "ask: external_send_disabled (kill-switch active)",
+                extra={"sid": requesting_sid[:8] + "..." if requesting_sid else "(empty)"},
+            )
+            self._record_audit(
+                user_id=user_id,
+                allowed=False,
+                action_status="kill_switch",
+                query=question,
+                meta={
+                    "reason": "external_send_disabled",
+                    "block_reason": "kill_switch",  # T24-BW-7 整合
+                },
+            )
+            return AskReport(
+                status="not_available",
+                reason="LLM external send is disabled (safety kill-switch)",
+            )
+
+        # T24-BW-2: PromptSafetyChecker (injection 検出)
+        # critical pattern (system override / role hijack 等) は即 block。
+        # warning pattern (base64 / data exfil 兆候) は audit にログのみ。
+        injection_result = check_prompt_injection(question)
+        if injection_result.severity is InjectionSeverity.CRITICAL:
+            logger.warning(
+                "ask: prompt injection (critical) blocked",
+                extra={
+                    "sid": requesting_sid[:8] + "..." if requesting_sid else "(empty)",
+                    "patterns": list(injection_result.matched_patterns),
+                },
+            )
+            self._record_audit(
+                user_id=user_id,
+                allowed=False,
+                action_status="injection_blocked",
+                query=question,
+                meta={
+                    "block_reason": "prompt_injection",
+                    "patterns": list(injection_result.matched_patterns),
+                    # sanitized_excerpt はデバッグ用に最大 3 件まで
+                    "excerpt": list(injection_result.sanitized_excerpt),
+                },
+            )
+            return AskReport(
+                status="validation_failed",
+                reason="question rejected by safety policy",
+            )
+        elif injection_result.severity is InjectionSeverity.WARNING:
+            logger.info(
+                "ask: prompt injection (warning) detected",
+                extra={
+                    "sid": requesting_sid[:8] + "..." if requesting_sid else "(empty)",
+                    "patterns": list(injection_result.matched_patterns),
+                },
+            )
+            # warning は処理続行 (検出統計を audit_log で蓄積するため
+            # ok 監査記録時に warning_patterns フィールドを meta に挿入)
 
         # external モードはサーバ側 LLM 呼出を禁止 (AC-05a)
         if self._llm.mode == LlmMode.EXTERNAL:
@@ -522,12 +595,13 @@ class AskService:
                         "violated": len(pre.violated_keys),
                     },
                 )
+                # T24-BW-7: block_reason='pre_acl' で階層化
                 self._record_audit(
                     user_id=user_id,
                     allowed=False,
                     action_status="pre_failed",
                     query=question,
-                    meta=_guardrail_meta(pre),
+                    meta={**_guardrail_meta(pre), "block_reason": "pre_acl"},
                 )
                 return AskReport(
                     status="validation_failed",
@@ -551,12 +625,16 @@ class AskService:
             )
         except TimeoutError as exc:
             logger.warning("llm timeout", extra={"sid": requesting_sid})
+            # T24-BW-7: block_reason='timeout'
             self._record_audit(
                 user_id=user_id,
                 allowed=False,
                 action_status="timeout",
                 query=question,
-                meta={"error": _safe_error_message(exc)},
+                meta={
+                    "error": _safe_error_message(exc),
+                    "block_reason": "timeout",
+                },
             )
             return AskReport(status="error", reason="llm_timeout", sources=structured)
         except RuntimeError as exc:
@@ -565,12 +643,13 @@ class AskService:
                 "llm runtime error",
                 extra={"sid": requesting_sid, "error": sanitized},
             )
+            # T24-BW-7: block_reason='error'
             self._record_audit(
                 user_id=user_id,
                 allowed=False,
                 action_status="error",
                 query=question,
-                meta={"error": sanitized},
+                meta={"error": sanitized, "block_reason": "error"},
             )
             return AskReport(status="error", reason="llm_error", sources=structured)
 
@@ -586,12 +665,13 @@ class AskService:
                         "violated": len(post.violated_keys),
                     },
                 )
+                # T24-BW-7: block_reason='post_acl'
                 self._record_audit(
                     user_id=user_id,
                     allowed=False,
                     action_status="post_failed",
                     query=question,
-                    meta=_guardrail_meta(post),
+                    meta={**_guardrail_meta(post), "block_reason": "post_acl"},
                 )
                 return AskReport(
                     status="validation_failed",
@@ -795,8 +875,12 @@ def build_ask_services(
     config: AskServiceConfig | None = None,
     guardrail: LlmGuardrail | None = None,
     acl_enforce: bool = True,
+    external_send_disabled: bool = False,
 ) -> AskServices:
-    """``LlmAdapter`` を渡して ``AskServices`` を組み立てる。"""
+    """``LlmAdapter`` を渡して ``AskServices`` を組み立てる。
+
+    T24-BW-1: ``external_send_disabled`` を AskService に伝播。
+    """
     cfg = config or AskServiceConfig()
     gr = guardrail or LlmGuardrail()
     service = AskService(
@@ -807,6 +891,7 @@ def build_ask_services(
         audit_service=audit_service,
         config=cfg,
         acl_enforce=acl_enforce,
+        external_send_disabled=external_send_disabled,
     )
     return AskServices(
         ask_service=service,

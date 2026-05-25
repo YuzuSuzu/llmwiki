@@ -101,11 +101,13 @@ def _build_llm_adapter(llm_cfg: LlmConfig | None) -> LlmAdapter:
     - ``embedded``: ``AzureOpenAIAdapter`` (環境変数 API キー必須)。
     - ``codex_cli``: ``CodexCliAdapter`` (T24-AD、``codex exec`` を subprocess
       で起動。OpenAI へ外部送信するため PoC / 非機密データ用途のみ)。
+    - ``openai_api``: ``OpenAIApiAdapter`` (T24-BY、OpenAI 公式 API
+      ``api.openai.com`` を直接 https 叩く。FL_OPENAI_API_KEY 環境変数必須)。
 
     Notes:
-        embedded で endpoint/API キー未設定 or codex_cli で codex バイナリが
-        PATH に無い場合は ``RuntimeError`` を握り潰し ``NullLlmAdapter`` に
-        フォールバックする (起動を止めない fail-safe)。
+        各 mode で初期化に失敗した場合 (環境変数未設定 / 実行ファイル不在 等)
+        は ``RuntimeError`` を握り潰し ``NullLlmAdapter`` にフォールバック
+        する (起動を止めない fail-safe)。
     """
     if llm_cfg is None:
         return NullLlmAdapter()
@@ -124,6 +126,25 @@ def _build_llm_adapter(llm_cfg: LlmConfig | None) -> LlmAdapter:
         except RuntimeError as exc:
             logger.warning(
                 "codex_cli init failed; falling back to external (Null)",
+                extra={"error": str(exc)[:200]},
+            )
+            return NullLlmAdapter()
+    if llm_cfg.mode == "openai_api":
+        # T24-BY: OpenAI 公式 API 直叩き。FL_OPENAI_API_KEY が必須。
+        # API key 未設定なら fail-fast せず Null にフォールバック (codex_cli
+        # mode から切替えたユーザが key 未設定でも起動可能にする)。
+        try:
+            from feature_locator.infrastructure.llm.openai_api_adapter import (
+                OpenAIApiAdapter,
+            )
+
+            return OpenAIApiAdapter(
+                api_key_env=llm_cfg.openai_api_key_env,
+                model=llm_cfg.openai_model,
+            )
+        except RuntimeError as exc:
+            logger.warning(
+                "openai_api init failed; falling back to external (Null)",
                 extra={"error": str(exc)[:200]},
             )
             return NullLlmAdapter()

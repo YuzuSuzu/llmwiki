@@ -95,6 +95,9 @@ DEFAULT_LLM_TIMEOUT_SEC: int = 30
 DEFAULT_LLM_MAX_SEARCH_CONTEXT: int = 20
 DEFAULT_LLM_DEPLOYMENT: str = "gpt-4o"
 DEFAULT_LLM_API_KEY_ENV: str = "FL_AZURE_OPENAI_API_KEY"
+#: T24-BY: OpenAI 公式 API (api.openai.com) 用デフォルト。
+DEFAULT_OPENAI_API_KEY_ENV: str = "FL_OPENAI_API_KEY"
+DEFAULT_OPENAI_MODEL: str = "gpt-4o-mini"
 #: タイミング攻撃対策の最小応答時間 (秒、NFR-S-17 / R2-M-2 / H-2)。
 DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC: float = 0.2
 #: ``min_response_latency_sec`` の環境変数オーバーライド名 (H-2)。
@@ -106,11 +109,15 @@ class LlmConfig:
     """``llm`` セクション (FR-11 / FR-22)。
 
     Attributes:
-        mode: ``external`` (既定) / ``embedded`` / ``none``。
+        mode: ``external`` (既定) / ``embedded`` / ``none`` / ``codex_cli`` /
+            ``openai_api`` (T24-BY)。
         azure_endpoint: 明示指定の Azure OpenAI endpoint。
             None なら ``FL_AZURE_OPENAI_ENDPOINT`` 環境変数を参照。
         azure_api_key_env: API キーの環境変数名 (既定 ``FL_AZURE_OPENAI_API_KEY``)。
         azure_deployment: deployment 名 (既定 ``gpt-4o``)。
+        openai_api_key_env: T24-BY: OpenAI 公式 API key 環境変数名
+            (既定 ``FL_OPENAI_API_KEY``)。``mode=openai_api`` で必須。
+        openai_model: T24-BY: OpenAI モデル名 (既定 ``gpt-4o-mini``)。
         timeout_sec: LLM 呼出タイムアウト秒。
         max_search_context: LLM に送る top-N 件数 (token 上限管理)。
         min_response_latency_sec: NFR-S-17 サイドチャネル対策の最小応答時間 (秒)。
@@ -122,6 +129,8 @@ class LlmConfig:
     azure_endpoint: str | None = None
     azure_api_key_env: str = DEFAULT_LLM_API_KEY_ENV
     azure_deployment: str = DEFAULT_LLM_DEPLOYMENT
+    openai_api_key_env: str = DEFAULT_OPENAI_API_KEY_ENV
+    openai_model: str = DEFAULT_OPENAI_MODEL
     timeout_sec: int = DEFAULT_LLM_TIMEOUT_SEC
     max_search_context: int = DEFAULT_LLM_MAX_SEARCH_CONTEXT
     min_response_latency_sec: float = DEFAULT_LLM_MIN_RESPONSE_LATENCY_SEC
@@ -264,7 +273,7 @@ def _coerce_conversion(raw: dict[str, Any] | None) -> ConversionConfig:
 
 
 _VALID_LLM_MODES: frozenset[str] = frozenset(
-    {"external", "embedded", "codex_cli", "none"}
+    {"external", "embedded", "codex_cli", "openai_api", "none"}
 )
 
 
@@ -295,6 +304,11 @@ def _coerce_llm(raw: dict[str, Any] | None) -> LlmConfig:
         raise ValueError("config.llm.azure_endpoint must be a string")
     api_key_env = str(raw.get("api_key_env", DEFAULT_LLM_API_KEY_ENV))
     deployment = str(raw.get("deployment", DEFAULT_LLM_DEPLOYMENT))
+    # T24-BY: OpenAI 公式 API 設定 (optional)
+    openai_api_key_env = str(
+        raw.get("openai_api_key_env", DEFAULT_OPENAI_API_KEY_ENV)
+    )
+    openai_model = str(raw.get("openai_model", DEFAULT_OPENAI_MODEL))
     # H-2: min_response_latency_sec の優先順位
     #   1. 環境変数 FL_LLM_MIN_RESPONSE_LATENCY_SEC
     #   2. YAML config.llm.min_response_latency_sec
@@ -321,6 +335,8 @@ def _coerce_llm(raw: dict[str, Any] | None) -> LlmConfig:
         azure_endpoint=endpoint,
         azure_api_key_env=api_key_env,
         azure_deployment=deployment,
+        openai_api_key_env=openai_api_key_env,
+        openai_model=openai_model,
         timeout_sec=timeout_sec,
         max_search_context=max_ctx,
         min_response_latency_sec=min_latency,

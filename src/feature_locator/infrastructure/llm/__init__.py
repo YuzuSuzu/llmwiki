@@ -3,6 +3,9 @@
 提供:
     - ``AzureOpenAIAdapter``: ``LlmMode.EMBEDDED`` (FR-22)。
         Azure OpenAI に egress して JSON 回答を取得する本番用 adapter。
+    - ``OpenAIApiAdapter``: T24-BY。OpenAI 公式 API
+        (``api.openai.com``) を直接叩く Hybrid Composition 用 adapter。
+        codex CLI が prompt 文脈を誤認識する問題の代替経路。
     - ``NullLlmAdapter``: ``LlmMode.EXTERNAL`` (AC-05a)。
         サーバ側で LLM を呼ばない外部モード (Codex CLI 経由) の placeholder。
         ``generate`` 呼出は ``RuntimeError`` で防御 (egress 禁止)。
@@ -28,13 +31,21 @@ from feature_locator.infrastructure.llm.disabled_llm_adapter import (
     DisabledLlmAdapter,
 )
 from feature_locator.infrastructure.llm.null_llm_adapter import NullLlmAdapter
+from feature_locator.infrastructure.llm.openai_api_adapter import (
+    OPENAI_API_HOST,
+    OPENAI_API_URL,
+    OpenAIApiAdapter,
+)
 
 __all__ = [
     "AZURE_OPENAI_HOST_SUFFIX",
     "DEFAULT_API_VERSION",
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_TIMEOUT_SEC",
+    "OPENAI_API_HOST",
+    "OPENAI_API_URL",
     "AzureOpenAIAdapter",
     "DisabledLlmAdapter",
     "NullLlmAdapter",
+    "OpenAIApiAdapter",
 ]

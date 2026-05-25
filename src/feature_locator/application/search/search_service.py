@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.engine import Engine
 
@@ -355,6 +355,10 @@ class SearchService:
     ) -> list[FileHit]:
         """T24-AF: ファイル名 / パス / フォルダラベルで部分一致検索する。
 
+        T24-BS: 自然文クエリ (例: 「賢者がタイトルの本」) を助詞分割し、
+        2 文字以上のトークンで **OR 検索** する。トークン抽出に失敗した場合は
+        元クエリで従来通り検索する (フォールバック)。
+
         Feature 抽出を経由せず ``files`` テーブルを直接見るため、画像 /
         zip 等で本文抽出されないファイルもパス検索でヒットする。
 
@@ -373,22 +377,54 @@ class SearchService:
         if visible_file_ids is not None and not visible_file_ids:
             return []
 
+        from feature_locator.application.search.query_tokenizer import tokenize
+
+        # T24-BS: 自然文クエリをトークン分割。
+        # tokens が空のときだけ元クエリにフォールバック (記号のみクエリ等)。
+        # tokens が 1 件以上なら、抽出後の名詞だけで検索する
+        # (例:「賢者の本」→ tokens=['賢者'] → 元クエリ「賢者の本」では LIKE が
+        # ヒットしないが、'賢者' なら 10 件 hit する)。
+        tokens = tokenize(query, min_len=2)
         gw = self._gateway()
-        rows = gw.search_files_by_path(
-            query, limit=limit, visible_file_ids=visible_file_ids
-        )
-        q_low = query.lower()
+
+        if not tokens:
+            search_terms = [query]
+        else:
+            search_terms = tokens
+
+        # 各トークンで LIKE 検索を実行し、結果をマージ (file_id で重複除去)
+        seen_file_ids: set[int] = set()
+        merged_rows: list[Any] = []
+        per_token_limit = max(limit, 20)
+        for term in search_terms:
+            rows = gw.search_files_by_path(
+                term, limit=per_token_limit, visible_file_ids=visible_file_ids
+            )
+            for row in rows:
+                if row.file_id in seen_file_ids:
+                    continue
+                seen_file_ids.add(row.file_id)
+                merged_rows.append(row)
+                if len(merged_rows) >= limit:
+                    break
+            if len(merged_rows) >= limit:
+                break
+
+        rows = merged_rows
+        # T24-BS: トークン分割した場合は各トークンに対する match を判定
+        terms_low = [t.lower() for t in search_terms]
         hits: list[FileHit] = []
         for row in rows:
             # match_in: どこにマッチしたか (3 軸の優先順、UI 表示用)
+            # トークンのいずれかが該当軸に含まれれば match と判定
             label = (row.folder_label or "").lower()
             name_low = row.file_name.lower()
             path_low = row.source_path.lower()
-            if q_low in label:
+            if any(t in label for t in terms_low):
                 match_in = "folder"
-            elif q_low in name_low:
+            elif any(t in name_low for t in terms_low):
                 match_in = "name"
-            elif q_low in path_low:
+            elif any(t in path_low for t in terms_low):
                 match_in = "path"
             else:
                 # 漢字等で LIKE がヒットしたが Python lower() では合わない場合
@@ -435,10 +471,32 @@ class SearchService:
         if visible_file_ids is not None and not visible_file_ids:
             return []
 
-        gw = self._gateway()
-        rows = gw.search_files_by_body(
-            query, limit=limit, visible_file_ids=visible_file_ids
+        from feature_locator.application.search.query_tokenizer import (
+            build_fts5_or_query,
+            tokenize,
         )
+
+        # T24-BS: 自然文クエリをトークン分割。3 文字以上のトークンのみ trigram FTS5 に
+        # 渡す (3 文字未満は trigram が空ヒット返却するため)。
+        tokens_3plus = tokenize(query, min_len=3)
+        gw = self._gateway()
+
+        if not tokens_3plus:
+            # 元クエリで従来動作 (3 文字未満や記号のみのクエリ等)
+            rows = gw.search_files_by_body(
+                query, limit=limit, visible_file_ids=visible_file_ids
+            )
+        elif len(tokens_3plus) == 1:
+            # 単一トークンならそのまま (既存挙動と同一)
+            rows = gw.search_files_by_body(
+                tokens_3plus[0], limit=limit, visible_file_ids=visible_file_ids
+            )
+        else:
+            # 複数トークンは FTS5 'A OR B OR C' 構文で 1 クエリ実行
+            fts_query = build_fts5_or_query(tokens_3plus)
+            rows = gw.search_files_by_body(
+                fts_query, limit=limit, visible_file_ids=visible_file_ids
+            )
         hits: list[BodyHit] = []
         for row in rows:
             hits.append(

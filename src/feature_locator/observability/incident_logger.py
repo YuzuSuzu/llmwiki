@@ -182,6 +182,16 @@ _FILE_LOCK_TIMEOUT_SEC: float = 5.0
 #: ``.tmp`` 残骸が stale と判定される age (秒)。起動時に削除される。
 _STALE_TMP_AGE_SEC: float = 60.0
 
+#: filelock タイムアウト時のメモリ FIFO 退避 (TR-INC-22) の最大保持数。
+#: 超過分は古い順に破棄され、``dropped_count`` がフォールバック logger に残る。
+_FIFO_MAX_PENDING: int = 100
+
+#: 退避された emit リクエストを保持する FIFO (プロセスローカル)。
+#: 次回 emit 成功時にバルク flush される。
+_PENDING_FIFO: list[dict[str, Any]] = []
+_PENDING_FIFO_LOCK: threading.Lock = threading.Lock()
+_PENDING_DROPPED_TOTAL: int = 0
+
 #: 絶対パス検出 regex (``logging_setup._ABS_PATH_PATTERN`` と整合)。
 _ABS_PATH_PATTERN: re.Pattern[str] = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"']*)|(?:\\\\[^\s\"']+)"
@@ -447,22 +457,48 @@ class IncidentLogger:
                                 }
                                 rec["tampering_warned"] = True
                             break
+                    # TR-INC-22: 退避された FIFO を bulk flush (lock 内で)
+                    self._flush_pending_fifo(updated)
                     _atomic_write(self.log_path, updated)
         except Timeout:
-            # クロスプロセスロック取得失敗 (M3): フォールバック logger に記録し、
-            # 通常 logger も含めて 2 重通知することで、別アプリが mtime 監視で
-            # 「sink 自体の沈黙」を検知できる材料を残す
-            _FALLBACK_LOGGER.error(
-                "incident_logger: filelock timeout, dropping incident",
+            # T24-BH (TR-INC-22): filelock タイムアウト時は drop せずメモリ FIFO に退避。
+            # 次回 emit 成功時にバルク flush されるため、incident の取りこぼしを回避できる。
+            # FIFO 満杯時のみ古い順に破棄し、dropped_count をフォールバック logger に残す。
+            global _PENDING_DROPPED_TOTAL
+            pending_request = {
+                "severity": severity.value,
+                "category": category_str,
+                "title": title,
+                "detail": masked_detail,
+                "source": source,
+                "dedupe_key": dedupe_key,
+                "runbook": runbook,
+                "status": status,
+                "fingerprint": fingerprint,
+                "now_iso": now_iso,
+            }
+            with _PENDING_FIFO_LOCK:
+                _PENDING_FIFO.append(pending_request)
+                if len(_PENDING_FIFO) > _FIFO_MAX_PENDING:
+                    dropped = len(_PENDING_FIFO) - _FIFO_MAX_PENDING
+                    del _PENDING_FIFO[:dropped]
+                    _PENDING_DROPPED_TOTAL += dropped
+                pending_size = len(_PENDING_FIFO)
+                dropped_total = _PENDING_DROPPED_TOTAL
+            _FALLBACK_LOGGER.warning(
+                "incident_logger: filelock timeout, queued to FIFO",
                 extra={
+                    "event": "incident.filelock_timeout_queued",
                     "category": category_str,
                     "severity": severity.value,
-                    "source": source,
                     "fingerprint": fingerprint,
+                    "pending_count": pending_size,
+                    "dropped_total": dropped_total,
                     "timeout_sec": _FILE_LOCK_TIMEOUT_SEC,
                 },
             )
-            raise
+            # raise しない: 退避できたら呼出側にとっては「成功扱い」(後で flush される)
+            return pending_request  # type: ignore[return-value]
 
         # T24-BG (TR-INC-18): tampering 閾値超のとき別 incident を emit。
         # lock の外で行うことで再帰的 lock 取得を避ける。
@@ -490,6 +526,39 @@ class IncidentLogger:
                 return record
         # 到達不能だが defensive
         raise RuntimeError("upsert failed to insert record")
+
+    def _flush_pending_fifo(self, records: list[dict[str, Any]]) -> None:
+        """退避された FIFO を records に bulk merge する (TR-INC-22)。
+
+        本メソッドは write lock 内から呼ばれることを前提とする。
+        """
+        with _PENDING_FIFO_LOCK:
+            if not _PENDING_FIFO:
+                return
+            drained = list(_PENDING_FIFO)
+            _PENDING_FIFO.clear()
+        for req in drained:
+            _upsert(
+                records,
+                fingerprint=req["fingerprint"],
+                severity=req["severity"],
+                category=req["category"],
+                title=req["title"],
+                detail=req["detail"],
+                source=req["source"],
+                host=self.host,
+                runbook=req["runbook"],
+                status=req["status"],
+                now_iso=req["now_iso"],
+                dedupe_key=req["dedupe_key"],
+            )
+        _FALLBACK_LOGGER.info(
+            "incident_logger: flushed FIFO",
+            extra={
+                "event": "incident.fifo_flushed",
+                "drained_count": len(drained),
+            },
+        )
 
     def resolve(self, fingerprint: str) -> bool:
         """既存 incident を ``resolved`` 状態にする (任意操作)。

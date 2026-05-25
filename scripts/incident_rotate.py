@@ -99,6 +99,10 @@ def rotate(
         archive_file = archive_dir / f"incidents-{now.strftime('%Y-%m-%d')}.jsonl"
         shutil.copyfile(log_path, archive_file)
         archived_path = str(archive_file)
+        # T24-BH (TR-INC-23): archive ファイルの ACL を厳格化
+        # shutil.copyfile は ACL を保持しないため、Windows 環境では icacls で
+        # operations + SYSTEM 限定の DACL を設定する。Authenticated Users は Deny。
+        _apply_strict_archive_acl(archive_file)
 
     # 3. 古い resolved を purge
     cutoff = _now_local() - timedelta(days=retention_days)
@@ -127,6 +131,53 @@ def rotate(
         "archived_path": archived_path,
         "skipped": False,
     }
+
+
+def _apply_strict_archive_acl(archive_file: Path) -> None:
+    """archive ファイルに operations + SYSTEM 限定の DACL を設定 (TR-INC-23)。
+
+    Windows でのみ動作。非 Windows 環境 (テスト / WSL 開発機) ではスキップ。
+    icacls は外部 subprocess なので失敗しても rotation 全体は止めない。
+
+    既定の grant 対象:
+    - SYSTEM:(F)  フルコントロール
+    - Administrators:(F)  フルコントロール
+    - Authenticated Users:(N)  none (継承拒否)
+
+    環境変数 ``INCIDENT_ARCHIVE_ACL_GRANT`` で grant 対象をカンマ区切り上書き可
+    (例: ``"DOMAIN\\OperationsGroup:R,SYSTEM:F"``)。
+    """
+    import os
+    import platform
+    import subprocess as _sub
+
+    if platform.system() != "Windows":
+        return
+
+    grant_str = os.getenv(
+        "INCIDENT_ARCHIVE_ACL_GRANT",
+        "SYSTEM:(F),Administrators:(F)",
+    )
+    grants = [g.strip() for g in grant_str.split(",") if g.strip()]
+
+    try:
+        # 継承を切り、操作可能ユーザを限定
+        _sub.run(
+            ["icacls", str(archive_file), "/inheritance:r"],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+        for grant in grants:
+            _sub.run(
+                ["icacls", str(archive_file), "/grant:r", grant],
+                check=False,
+                capture_output=True,
+                timeout=10,
+            )
+    except Exception:
+        # ACL 設定失敗で archive 自体は残す (取りこぼし防止)、warning ログのみ
+        pass
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

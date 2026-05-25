@@ -575,6 +575,63 @@ def test_tampering_suspect_incident_emitted_after_3_downgrades(
     assert suspect["detail"]["tampering_attempts"] >= 3
 
 
+def test_fifo_fallback_on_filelock_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TR-INC-22: filelock timeout 時に FIFO 退避され、次回 emit で bulk flush される。"""
+    from feature_locator.observability import incident_logger as il
+    # FIFO クリア
+    with il._PENDING_FIFO_LOCK:
+        il._PENDING_FIFO.clear()
+        il._PENDING_DROPPED_TOTAL = 0
+
+    log_path = tmp_path / "log" / "alert" / "incidents.jsonl"
+
+    # filelock timeout を強制発生させる: FileLock のタイムアウトをほぼ 0 に
+    monkeypatch.setattr(il, "_FILE_LOCK_TIMEOUT_SEC", 0.01)
+
+    logger_a = il.IncidentLogger(log_path=log_path, host="h", use_filelock=True)
+
+    # 別 lock holder を作って blocking
+    from filelock import FileLock as _FL
+    blocker = _FL(str(log_path.with_suffix(".jsonl.lock")), timeout=10)
+    blocker.acquire()
+    try:
+        # この emit は timeout 退避される
+        result = logger_a.emit(
+            severity=Severity.MEDIUM,
+            category=Category.TEST,
+            title="queued",
+            source="test",
+            dedupe_key="fifo_test",
+        )
+        # 退避された場合の戻り値は pending request dict
+        assert "fingerprint" in result
+    finally:
+        blocker.release()
+
+    # FIFO に積まれていることを確認
+    with il._PENDING_FIFO_LOCK:
+        assert len(il._PENDING_FIFO) == 1
+
+    # 通常 emit で flush される
+    monkeypatch.setattr(il, "_FILE_LOCK_TIMEOUT_SEC", 5.0)
+    logger_a.emit(
+        severity=Severity.LOW,
+        category=Category.TEST,
+        title="flush trigger",
+        source="test",
+        dedupe_key="flush_trigger_unique",
+    )
+
+    records = _read_records(log_path)
+    # 退避された "fifo_test" + flush trigger の 2 行
+    fingerprints = {r["dedupe_key"] for r in records}
+    assert "fifo_test" in fingerprints, "FIFO 退避された incident が flush 後に存在するべき"
+
+    # FIFO は空に
+    with il._PENDING_FIFO_LOCK:
+        assert len(il._PENDING_FIFO) == 0
+
+
 def test_disk_low_category_exists() -> None:
     """T24-BG: DISK_LOW / INCIDENT_TAMPERING_SUSPECT が Category enum に含まれる。"""
     assert Category.DISK_LOW.value == "disk_low"

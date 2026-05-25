@@ -483,18 +483,23 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 | TR-INC-18 | 偽 incident 注入 (poisoning) 検知 | ✅ T24-BG-c: `_upsert` で severity 降格試行を `tampering_attempts` カウンタ加算、3 回以上で `INCIDENT_TAMPERING_SUSPECT` 別 incident emit。Category enum 追加 |
 | TR-INC-24 | `codex_cli_adapter` への wrapper 組み込み | ✅ T24-BG-b: `subprocess.run` を `run_with_crash_detection` に置換。codex CLI クラッシュ (ACCESS_VIOLATION 等) / timeout を PROCESS_CRASH として自動 emit |
 
+### 9.1.7 解消済 (T24-BH で対応、2026-05-25)
+
+| ID | 課題 | 状態 |
+|----|------|------|
+| TR-INC-12 | `external_access_detected` の URL 検知 false positive (社内 URL allowlist) | ✅ T24-BH: `_load_url_allowlist()` + `_is_url_allowlisted()` で suffix マッチ判定。環境変数 `INCIDENT_URL_ALLOWLIST` または `state/config.yaml` の `llm.url_allowlist` から読込 |
+| TR-INC-13 | `emit_incident` 呼出が `try/except` で囲まれていない箇所への CI 警告 | ✅ T24-BH: `scripts/check_emit_guards.py` 実装。AST で emit_incident 呼出を抽出 → 親 Try に居ない違反を列挙、exit 1。`# noqa: INC001` 抑制マーカ対応、現状は **全 emit 箇所が pass** |
+| TR-INC-22 | filelock タイムアウト時のメモリ FIFO 退避 | ✅ T24-BH: `_PENDING_FIFO` (max 100) に退避、次回 emit 成功時に `_flush_pending_fifo()` で bulk merge。超過時は古い順に drop、`dropped_total` をフォールバック logger に残す |
+| TR-INC-23 | rotation script の archive ACL 継承 | ✅ T24-BH: `_apply_strict_archive_acl()` で `icacls /inheritance:r` + `/grant:r SYSTEM:(F),Administrators:(F)`。環境変数 `INCIDENT_ARCHIVE_ACL_GRANT` で上書き可。Windows のみ動作 (テスト環境はスキップ) |
+
 ### 9.2 残存課題
 
 | ID | 課題 | 提案 | 優先度 |
 |----|------|------|--------|
 | TR-INC-8 | severity の SLO ベース自動判定が無い | `metrics` 層と連携し、SLO 閾値ベースで severity を動的決定。さらに count 急増による escalation (例: 1 時間で count=100 超なら severity 自動昇格) も TR-INC-8 で扱う | Low (将来) |
-| TR-INC-12 | `external_access_detected` の URL 検知が false positive を起こす可能性 (社内 URL allowlist 未実装) | 社内ドメイン list を config で受け、allowlist に該当する URL は検知対象外にする (要 LlmGuardrail 統合) | Medium |
-| TR-INC-13 | `emit_incident` 呼出が `try/except` で囲まれていない箇所への CI 警告 | lint plugin or 簡易 grep で組み込み箇所を抽出し、`# noqa: INC001` 抑制機構を導入 (DR Round 1 S3) | Low |
 | TR-INC-14 | 性能: 全件 Read-Modify-Write は N=10,000 超で重い (DR Round 1 C1) | SQLite or in-memory state 層を導入し、JSONL は append-only + periodic flush に切替 | Low (将来) |
 | TR-INC-19 | schema_version 改竄対策 (DR Round 2 S-Sec-5) | schema_version をファイルヘッダ (sentinel) に分離、Upsert で上書き不可。M-Sec-4 chain 検証で改竄検出 | Low |
 | TR-INC-21 | Replay 攻撃対策 (DR Round 2 C-Sec-2) | 別アプリに「90 日以内の incident_id 重複検知」キャッシュ義務化 | Low |
-| TR-INC-22 | filelock タイムアウト時のメモリ FIFO 退避 (DR Round 2 C-Sec-3) | タイムアウト時はメモリ FIFO (max 100) に退避、次回成功時にバルク flush、`dropped_count` を fallback log に含める | Low |
-| TR-INC-23 | rotation script の archive ACL 継承 (DR Round 2 C-Sec-4) | `shutil.copyfile` 後に `icacls /inheritance:r /grant operations:R SYSTEM:F` を実行、テストで ACL 検証 | Medium |
 
 ### 9.3 DR Round 1 で解消済 (T24-BD v1.2、2026-05-25)
 
@@ -536,3 +541,4 @@ Get-Content log\alert\incidents.jsonl | ConvertFrom-Json | Where-Object category
 | v1.3 | 2026-05-25 | DR Round 2 (security-engineer) 反映 — 公開可能水準: ▼Must▼ M-Sec-1 値ベース機密検出 (SID/email/JWT/Bearer/API key prefix を全 string 値スキャン、`_sanitize_string_value` 統合関数) / M-Sec-2 §2.1.1 NTFS ACL ガイダンス (operations + SYSTEM 限定、icacls 設定例) / M-Sec-3 §6.1.1 送信前マスキング責務分離 (別アプリ側の通知本文既定スコープを title/severity/category/count/fingerprint/runbook に限定、detail は opt-in) / M-Sec-4 hash chain 改竄検知 (prev_hash + record_hash、verify_chain API) ▼Should▼ S-Sec-1 ANSI escape 除去 + 制御文字 `�` 置換 ▼テスト▼ 値ベース JWT/API key/email 検出、ANSI/制御文字、hash chain 改竄検知、verify_chain 5 件 emit 検証、複合脅威サニタイズ計 9 件追加。観測性合計 34 件全 pass。残存: S-Sec-2/3/4/5 / C-Sec-1〜4 (TR-INC-16〜20 として §9.2 に追加) |
 | v1.4 | 2026-05-25 | T24-BE/BF で 5 件解消: ▼T24-BE-a (TR-INC-16): codex 応答遮断、`_detect_external_access_in_response` が遮断文字列を返す ▼T24-BE-b (TR-INC-5): emit を application service 層へ移動 (ScannerService/scan_with_acl/AclSyncService/AuditService)、CLI 薄化 ▼T24-BF-a (TR-INC-15): integration テスト 3 シナリオ (subprocess × 4 並列 100 件 / 1,000 件 distinct + verify_chain / 不正行+truncate 復旧) ▼T24-BF-b (TR-INC-20): `observability/process_runner.py` PROCESS_CRASH wrapper (Windows クラッシュコード / POSIX signal / TimeoutExpired / OSError 分類、CRITICAL emit)、12 件 unit テスト追加 ▼T24-BF-c (TR-INC-9): `scripts/register_rotate_task.ps1` (SYSTEM 権限 daily 00:05、-Unregister 解除、冪等)。観測性 unit 46 件 + integration 3 件全 pass |
 | v1.5 | 2026-05-25 | T24-BG で 4 件解消: ▼T24-BG-a (TR-INC-10): `cli.daily` 末尾 `_run_disk_low_postcheck()` 追加。`shutil.disk_usage` で free GB 判定、<1GB=CRITICAL/<5GB=HIGH/<10GB=MEDIUM の disk_low emit。ドライブ別 dedupe_key。閾値超過時のみ phase_records 追加 (既存 daily 互換) ▼T24-BG-b (TR-INC-24): `codex_cli_adapter.generate()` の subprocess.run を `run_with_crash_detection` に置換。codex CLI クラッシュも PROCESS_CRASH として自動 emit ▼T24-BG-c (TR-INC-17): `auth_service` の dedupe_key を `user_id_hash={sha256[:8]}` に変更、recon 緩和 ▼T24-BG-c (TR-INC-18): `_upsert` で severity 降格試行を `tampering_attempts` でカウント、3 回以上で `INCIDENT_TAMPERING_SUSPECT` 別 incident emit。Category enum 拡張。観測性 unit 49 件 + integration 3 件全 pass (合計 239 件 pass、既存 cli/auth/llm 影響なし) |
+| v1.6 | 2026-05-25 | T24-BH で 4 件解消: ▼TR-INC-12: 社内 URL allowlist (`INCIDENT_URL_ALLOWLIST` env or `llm.url_allowlist` config)、suffix マッチ判定 ▼TR-INC-13: `scripts/check_emit_guards.py` 実装、AST 解析で `emit_incident` の try/except 抜けを検出 + 抑制マーカ `# noqa: INC001` 対応 ▼TR-INC-22: filelock timeout 時 `_PENDING_FIFO` (max 100) に退避、次回 emit 成功時 `_flush_pending_fifo()` で bulk merge、超過は dropped_total カウント ▼TR-INC-23: rotation `_apply_strict_archive_acl()` で `icacls /inheritance:r /grant SYSTEM:(F)`、env で grant 上書き可、Windows 限定。テスト: 観測性 unit 55 件 (FIFO + URL allowlist 7 件追加) + integration 3 件全 pass (合計 247 件)。残存 4 件 = TR-INC-8/14/19/21 (全 Low / 将来) |

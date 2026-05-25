@@ -477,6 +477,50 @@ _URL_PATTERN = __import__("re").compile(r"https?://[^\s\)\]'\"<>]+", __import__(
 _MARKDOWN_IMG_PATTERN = __import__("re").compile(r"!\[[^\]]*\]\(([^)]+)\)")
 
 
+def _load_url_allowlist() -> tuple[str, ...]:
+    """TR-INC-12: 社内 URL allowlist を環境変数 / config から取得する。
+
+    優先順:
+    1. ``INCIDENT_URL_ALLOWLIST`` 環境変数 (カンマ区切り、suffix マッチ)
+    2. ``state/config.yaml`` の ``llm.url_allowlist`` (Optional)
+    3. 既定空 (= 全 URL を検知対象)
+
+    例: ``INCIDENT_URL_ALLOWLIST="intra.example.com,wiki.corp"`` なら
+    ``https://intra.example.com/...`` や ``https://wiki.corp/...`` は検知から除外。
+
+    Returns:
+        suffix 文字列のタプル (lowercase 化済)
+    """
+    import os
+
+    env_val = os.getenv("INCIDENT_URL_ALLOWLIST", "").strip()
+    if env_val:
+        return tuple(s.strip().lower() for s in env_val.split(",") if s.strip())
+
+    # config.yaml からは Optional 読み込み (失敗してもサービスは止まらない)
+    try:
+        import yaml
+        cfg_path = os.getenv("FEATURE_LOCATOR_CONFIG", "state/config.yaml")
+        with open(cfg_path, encoding="utf-8") as fp:
+            cfg = yaml.safe_load(fp) or {}
+        allowlist = cfg.get("llm", {}).get("url_allowlist", [])
+        return tuple(str(s).strip().lower() for s in allowlist if str(s).strip())
+    except Exception:
+        return ()
+
+
+def _is_url_allowlisted(url: str, allowlist: tuple[str, ...]) -> bool:
+    """URL のホスト名が allowlist suffix のいずれかにマッチするか。"""
+    if not allowlist:
+        return False
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return any(host == s or host.endswith("." + s) for s in allowlist)
+
+
 #: 遮断時に呼出元へ返す固定文字列 (テンプレート)。
 #: ``{incident_id}`` は incident emit 後に置換される。
 _BLOCKED_RESPONSE_TEMPLATE: str = (
@@ -510,10 +554,14 @@ def _detect_external_access_in_response(
         遮断時は ``[Feature Locator] 外部アクセスを検出したため...`` の固定文字列。
         検知なしなら ``None`` (呼出側は原文をそのまま使う)。
     """
-    urls = _URL_PATTERN.findall(answer)
-    imgs = _MARKDOWN_IMG_PATTERN.findall(answer)
-    # 社内ドメイン allowlist は将来 TR-INC-12 で実装。現状は外部 URL 候補を
-    # 全て遮断対象とする safer default。
+    all_urls = _URL_PATTERN.findall(answer)
+    all_imgs = _MARKDOWN_IMG_PATTERN.findall(answer)
+
+    # T24-BH (TR-INC-12): 社内 URL allowlist を適用、ホスト suffix マッチで除外
+    allowlist = _load_url_allowlist()
+    urls = [u for u in all_urls if not _is_url_allowlisted(u, allowlist)]
+    imgs = [i for i in all_imgs if not _is_url_allowlisted(i, allowlist)]
+
     if not urls and not imgs:
         return None
 

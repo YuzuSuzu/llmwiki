@@ -233,3 +233,77 @@ def test_openai_api_url_is_official_endpoint() -> None:
     """セキュリティ: egress 先は api.openai.com 固定。"""
     assert OPENAI_API_URL == "https://api.openai.com/v1/chat/completions"
     assert OPENAI_API_HOST == "api.openai.com"
+
+
+def test_validate_url_rejects_punycode_labels() -> None:
+    """T24-BY DR #1 反映: Punycode (xn--) ラベルを homograph 攻撃として拒否。"""
+    from feature_locator.infrastructure.llm.openai_api_adapter import (
+        _validate_url,
+    )
+
+    with pytest.raises(RuntimeError, match="Punycode"):
+        _validate_url("https://xn--api-openai-com.example.com/v1/chat")
+
+
+def test_validate_url_rejects_non_openai_host() -> None:
+    """セキュリティ: api.openai.com 以外の host を拒否 (SSRF 防御)。"""
+    from feature_locator.infrastructure.llm.openai_api_adapter import (
+        _validate_url,
+    )
+
+    with pytest.raises(RuntimeError, match="api.openai.com"):
+        _validate_url("https://evil.example.com/v1/chat")
+
+
+def test_validate_url_rejects_userinfo() -> None:
+    """セキュリティ: userinfo (user:pass@host) を拒否 (SSRF bypass 防御)。"""
+    from feature_locator.infrastructure.llm.openai_api_adapter import (
+        _validate_url,
+    )
+
+    with pytest.raises(RuntimeError, match="userinfo"):
+        _validate_url("https://attacker:x@api.openai.com/v1/chat")
+
+
+def test_validate_url_rejects_http_scheme() -> None:
+    """セキュリティ: TLS なし (http://) を拒否。"""
+    from feature_locator.infrastructure.llm.openai_api_adapter import (
+        _validate_url,
+    )
+
+    with pytest.raises(RuntimeError, match="https"):
+        _validate_url("http://api.openai.com/v1/chat")
+
+
+def test_adapter_http_error_log_does_not_leak_response_body(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T24-BY DR #2 反映: httpx.HTTPError のログに exception class 名のみ出力し、
+    レスポンス本文や WWW-Authenticate ヘッダ断片が WARN ログに漏れない。
+    """
+    import logging as stdlib_logging
+
+    monkeypatch.setenv("FL_OPENAI_API_KEY", "sk-test")
+    sensitive_marker = "SENSITIVE_RESPONSE_BODY_HEADER_VALUE"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # ConnectError をシミュレートして HTTPError 系を発火
+        raise httpx.ConnectError(sensitive_marker)
+
+    client = _make_transport(handler)
+    adapter = OpenAIApiAdapter(http_client=client, max_retries=0)
+    with caplog.at_level(stdlib_logging.WARNING):
+        with pytest.raises(RuntimeError):
+            adapter.generate(_make_request(), timeout_sec=5)
+    # WARN レベルログに sensitive 文字列が含まれないこと
+    warn_records = [r for r in caplog.records if r.levelno >= stdlib_logging.WARNING]
+    for record in warn_records:
+        # extra={"error_type": ...} 形式のみで、msg 本体には文字列無し
+        assert sensitive_marker not in record.getMessage()
+    # exception class 名 ("ConnectError") はログに含まれる (デバッグ可能性)
+    assert any(
+        "ConnectError" in str(getattr(r, "error_type", ""))
+        for r in warn_records
+    ) or any(
+        "ConnectError" in r.getMessage() for r in warn_records
+    )

@@ -593,6 +593,66 @@ def test_compose_hybrid_answer_expands_group_summaries_across_hits() -> None:
     assert "x01.rar" in answer
 
 
+def test_parse_hybrid_ai_response_reversed_markers_ignores_summary() -> None:
+    """T24-BX DR #2 反映: SUPPLEMENT が SUMMARY より前にある異常系で、
+    SUPPLEMENT 本文を SUMMARY ブロックに混入させない。
+
+    AI が稀にマーカー順序を逆転させた場合 (例:
+    ``=== SUPPLEMENT === ... === SUMMARY === ...``)、現在の実装では
+    SUMMARY が SUPPLEMENT より後ろにあるため SUMMARY ブロックは
+    text 末尾までになる。SUPPLEMENT 本文中の数値行 (例 ``1: ...``)
+    を要約として誤抽出しないことを担保する。
+    """
+    from feature_locator.application.llm.ask_service import (
+        _parse_hybrid_ai_response,
+    )
+
+    raw = (
+        "=== SUPPLEMENT ===\n"
+        "前置きを述べます。1: これは要約ではなく補足の一部です。\n"
+        "本文はここで続きます。\n"
+        "=== SUMMARY ===\n"
+        "1: 本来の要約。\n"
+        "2: 2 つ目の要約。"
+    )
+    summaries, supplement = _parse_hybrid_ai_response(raw)
+
+    # SUMMARY が SUPPLEMENT より後ろにあるので SUMMARY ブロックは最後まで
+    assert 1 in summaries
+    assert summaries[1] == "本来の要約。"
+    assert summaries[2] == "2 つ目の要約。"
+    # SUPPLEMENT 本文中の "1: これは要約ではなく..." は summaries[1] に
+    # 上書きされない (SUMMARY マーカー以降のものが採用される)。
+    assert "要約ではなく" not in summaries[1]
+
+
+def test_parse_hybrid_ai_response_multiline_summary_keeps_first_line_only() -> None:
+    """T24-BX DR #3 反映: 複数行要約は 1 行目しか取らない (仕様明示)。
+
+    AI が改行付き要約を返した場合の動作を明示テスト化する。
+    現在の ``_SUMMARY_LINE_RE`` は 1 行マッチのため、2 行目以降は無視される。
+    将来複数行対応に変更した場合 (拡張) このテストで仕様変更を検知する。
+    """
+    from feature_locator.application.llm.ask_service import (
+        _parse_hybrid_ai_response,
+    )
+
+    raw = (
+        "=== SUMMARY ===\n"
+        "1: 1 行目の要約。\n"
+        "   2 行目以降は無視される。\n"
+        "2: 別の要約。\n"
+        "=== SUPPLEMENT ===\n"
+        "補足"
+    )
+    summaries, _ = _parse_hybrid_ai_response(raw)
+
+    assert summaries[1] == "1 行目の要約。"
+    # 2 行目は summary として取り込まれない
+    assert "2 行目" not in summaries[1]
+    assert summaries[2] == "別の要約。"
+
+
 def test_compose_hybrid_answer_protects_against_ai_fabricated_filenames() -> None:
     """T24-BX 重要: AI が捏造ファイル名を SUPPLEMENT に含めても DB セクションは正規データのみ。
 

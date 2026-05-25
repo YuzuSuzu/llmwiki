@@ -487,7 +487,9 @@ class AskService:
         # 代表 1 件のみ渡す (20 hit → 6 作品 など)。これで codex prompt 負荷
         # が大幅減り SUMMARY マーカー遵守率が上がる。compose 側では enriched
         # (_group_id 付き全件) を使い、各 hit に対応する作品要約を展開する。
-        enriched, groups = _assign_group_ids(structured)
+        # T24-BX DR #1 反映: groups は現状未使用なので `_` で受ける
+        # (将来 prompt に明示的な group meta を渡す時は groups を活用する)。
+        enriched, _groups = _assign_group_ids(structured)
         # AI 渡しは作品代表 1 件のみ。LlmRequest.structured_results に
         # 「グループ代表 hit (folder_label でユニーク)」を入れる。
         folder_seen: set[str] = set()
@@ -631,6 +633,8 @@ class AskService:
         return AskReport(
             status="ok",
             response=response,
+            # T24-BX DR #3 反映: _group_id を含む enriched ではなく元の structured
+            # を返す (内部メタ漏洩防止 + audit/UI 表示の純粋データ維持)。
             sources=structured,
         )
 

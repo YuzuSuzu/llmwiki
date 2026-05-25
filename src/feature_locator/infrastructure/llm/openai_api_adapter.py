@@ -87,6 +87,7 @@ def _validate_url(url: str) -> None:
     """SSRF 防御: api.openai.com 以外への egress を拒否する。
 
     Azure adapter と同じく urlparse による厳格検証を行う。
+    T24-BY DR #1 反映: IDN/Punycode (xn--) ラベル禁止を追加 (homograph 攻撃防御)。
     """
     parsed = urlparse(url)
     if (parsed.scheme or "").lower() != "https":
@@ -94,6 +95,15 @@ def _validate_url(url: str) -> None:
     if parsed.username is not None or parsed.password is not None:
         raise RuntimeError("OpenAI API URL must not contain userinfo")
     host = (parsed.hostname or "").lower()
+    if not host:
+        raise RuntimeError("OpenAI API URL must include a hostname")
+    # T24-BY DR #1: Punycode (IDN, xn-- prefix) を禁止 (homograph 攻撃防御)。
+    # 設定改ざんで `xn--api-openai-com-xxx` のような偽装ホストを受け付けない。
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            raise RuntimeError(
+                "OpenAI API URL must not use Punycode (xn--*) labels"
+            )
     if host != OPENAI_API_HOST:
         raise RuntimeError(
             f"OpenAI API URL must point to {OPENAI_API_HOST}; got host={host!r}"
@@ -266,16 +276,25 @@ class OpenAIApiAdapter(LlmAdapter):
                         ) from exc
                 except httpx.HTTPError as exc:
                     last_exc = exc
+                    # T24-BY DR #2 反映: str(exc) はレスポンス本文や
+                    # WWW-Authenticate ヘッダ断片 (key prefix 含む) を含む
+                    # 可能性があるため exception クラス名のみログに出力。
+                    # 詳細デバッグ時は debug level で別途出力する。
                     logger.warning(
                         "openai api http error",
                         extra={
                             "attempt": attempt + 1,
-                            "error": str(exc)[:200],
+                            "error_type": type(exc).__name__,
                         },
                     )
+                    logger.debug(
+                        "openai api http error detail",
+                        extra={"error_repr": repr(exc)[:200]},
+                    )
                     if attempt + 1 >= attempts:
+                        # RuntimeError も exception class 名のみ
                         raise RuntimeError(
-                            f"OpenAI API request failed: {exc}"
+                            f"OpenAI API request failed: {type(exc).__name__}"
                         ) from exc
             else:
                 raise RuntimeError(

@@ -12,6 +12,23 @@
 
 ---
 
+## 0. クイックリファレンス: 複合障害時の参照順 ⚡
+
+複数 alert が同時発火した時の Runbook 参照順は **`incident_logging.md` §0** に集約しています。本書 (観測ダッシュボード) はそこから参照される 2nd/3rd ステップの位置付けです。
+
+主要シナリオの本書での到達点:
+
+| シナリオ | 本書での確認箇所 |
+|---|---|
+| DB 破損 + 機密漏洩疑い | §4 アラート yml (同時刻 alert の時系列照合) |
+| 認証失敗 burst | §2.1 `fl_incidents_open{severity="high"}` 推移 |
+| ディスク枯渇 | §2.1 `fl_disk_free_bytes` + §4 `FL_DiskLowCritical` rule |
+| codex 外部アクセス | §2.1 `fl_incidents_open{severity="high"}` + L1↔L2 divergence panel |
+
+詳細手順は `incident_logging.md` §0.1〜0.5 参照。
+
+---
+
 ## 1. 本書の位置づけと「誰用か」
 
 ### 1.1 読者層と用途

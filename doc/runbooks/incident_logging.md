@@ -11,6 +11,70 @@
 
 ---
 
+## 0. クイックリファレンス: 複合障害時の参照順 ⚡
+
+> ⚠️ **alert が複数同時発火した時に、どの Runbook を どの順 で読むか** を 4 シナリオで明示。
+> 単一 alert なら本書 §6 / 観測 Runbook §6 のトラブルシュート表で完結する。
+
+### 0.1 シナリオ A: DB 破損 + 機密漏洩疑い 同時発火
+
+```
+1st  incident_logging.md §3 (Severity) — critical 判定確認、メール通知の本文確認
+2nd  db_operations.md §3.6 (リストア) — incident の runbook リンク経由、quick_check / VACUUM INTO 復元
+3rd  incident_logging.md §2.5 (verify_chain) — incident JSONL 自身が改竄されていないか確認
+4th  observability_dashboard.md §4 (アラート yml) — 同時刻に他 alert が発火していないか
+                                                     Grafana の時系列で照合
+```
+
+**狙い**: 「壊れた DB を急いで直す」だけでなく **「改竄されたログを信じて誤判断」しないように、verify_chain で incident JSONL 自体の信頼性確認**を 3rd に挟む。
+
+### 0.2 シナリオ B: 認証失敗 burst (brute force 疑い)
+
+```
+1st  incident_logging.md §3 + §5.6 (auth_lockout / auth_failure_burst category)
+2nd  docs/admin/02_user_management.md — 該当 user の状態確認、必要なら手動 lockout 延長
+3rd  observability_dashboard.md §2.1 (fl_incidents_open{severity="high"}) — burst 件数推移
+4th  log/alert/incidents.jsonl で dedupe_key="auth_lockout|user_id_hash=..."
+     を確認、同一 hash で count が急増していないか
+```
+
+**狙い**: `auth_lockout` の dedupe_key は **user_id_hash** (sha256[:8]、TR-INC-17) なので、incident 1 件あたりの count 数で「攻撃が特定ユーザに集中か / 分散か」を即判定。
+
+### 0.3 シナリオ C: ディスク枯渇 (disk_low CRITICAL)
+
+```
+1st  incident_logging.md §3 + Category.DISK_LOW
+2nd  db_operations.md §3.8 (dbstat) — 何が容量を食っているか (body_fts / audit_log 等)
+3rd  必要なら db_operations.md §3.5 (VACUUM INTO + 圧縮) または
+     incident_logging.md §9.2 TR-INC-2 (rotation 早期化) で空き確保
+```
+
+**狙い**: `disk_low` は **3 段階閾値** (CRITICAL <1GB / HIGH <5GB / MEDIUM <10GB) なので、まずどの段階かを §3 Severity ガイドで確認 → 緊急度に応じた対応。
+
+### 0.4 シナリオ D: codex CLI 外部アクセス検知 + プロセスクラッシュ
+
+```
+1st  incident_logging.md §3 + Category.EXTERNAL_ACCESS_DETECTED / PROCESS_CRASH
+2nd  doc/architecture/external_access_policy.md — 4 段防御のどこで漏れたかを検証
+3rd  log/alert/incidents.jsonl で incident_id を取得 → 該当 codex 応答原文を
+     logs/feature_locator.log で grep (post-check で warning ログ保全済)
+4th  必要なら user に通知 (応答は遮断済なので機密は外部に出ていない)
+```
+
+**狙い**: codex 検知時は **応答が遮断されている** (TR-INC-16) ため、ユーザに見えた内容は固定文字列のみ。**真に流出したかではなく、流出未遂を検証** するのが目的。
+
+### 0.5 その他
+
+シナリオに該当しない alert は以下の単純経路で十分:
+
+```
+incident の runbook フィールド → 該当 Runbook 該当節
+↓
+解決後に audit_log + signoff/<ts>/ にサインオフ記録
+```
+
+---
+
 ## 1. 設計の要点
 
 ### 1.1 なぜ別フォルダ (`log/alert/`) なのか

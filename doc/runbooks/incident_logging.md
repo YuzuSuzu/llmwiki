@@ -7,6 +7,7 @@
 | 初版発行日 | 2026-05-24 (T24-BC) |
 | 目的 | 異常検知 (DB 破損 / ACL drift / audit chain 切断 / scan エラー等) を `log/alert/incidents.jsonl` に Upsert 方式で集約し、別アプリ (メール通知) がファイル差分から管理者通知を生成できるようにする |
 | 関連 | `src/feature_locator/observability/incident_logger.py` / `src/feature_locator/logging_setup.py` / `doc/runbooks/db_operations.md` / `doc/runbooks/acl_sync.md` |
+| ⭐ 本番投入判定 | **GO with conditions** (T24-BN-b、`doc/runbooks/go_decision_2026_05.md` 参照) |
 
 ---
 

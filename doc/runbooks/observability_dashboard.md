@@ -8,6 +8,7 @@
 | 読者 | **管理者 (運用担当 / SRE)** — 開発者・上司は副次的 |
 | 目的 | `/metrics` エンドポイント → Prometheus → Grafana で「異常を早く察知 + 容量計画 + DB 健全性監視」を実現 |
 | 関連 | `doc/runbooks/incident_logging.md` (incident sink) / `doc/runbooks/db_operations.md` / `doc/architecture/data_model.md` / `grafana/feature_locator_dashboard.json` |
+| ⭐ 本番投入判定 | **GO with conditions** (T24-BN-b、`doc/runbooks/go_decision_2026_05.md` 参照) |
 
 ---
 

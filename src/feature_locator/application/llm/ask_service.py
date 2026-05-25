@@ -310,38 +310,17 @@ class AskService:
             + tuple(_body_hit_to_dict(bh) for bh in body_hits)
         )
 
-        # T24-BR: DB hit が 0 件なら codex 呼出をスキップし、AI による generic 推論を抑止する。
-        # ユーザ要件: 「DB (指定フォルダ内の情報) に存在しない情報を AI で推論で答えない」
-        # status="no_results" + 固定文言で「該当情報なし」を明示する。
+        # T24-BV: DB hit 0 件でも LLM フォールバック (AI 一般知識回答) を行う。
+        # T24-BR (DB 0 件で LLM スキップ) は撤回。
+        # codex_cli_adapter._build_prompt 側で「DB 状況」「一般知識として」の H2 セクションを
+        # 必ず出力するよう指示する。
         if not structured:
             logger.info(
-                "ask: no DB hits, skipping LLM call (no_results guard)",
+                "ask: 0 DB hits, falling back to LLM general knowledge",
                 extra={
                     "sid": requesting_sid,
                     "question_len": len(question.strip()),
-                    "feature_hits": 0,
-                    "file_hits": 0,
-                    "body_hits": 0,
                 },
-            )
-            self._record_audit(
-                user_id=user_id,
-                allowed=True,
-                action_status="no_results",
-                query=question,
-                meta={
-                    "hit_count": 0,
-                    "visible_files": len(visible_files or ()),
-                },
-            )
-            return AskReport(
-                status="no_results",
-                reason=(
-                    "登録済みフォルダ (target_roots) 内に該当する情報が見つかりませんでした。"
-                    "AI による一般知識からの推論は行いません。"
-                    "別のキーワードで検索するか、target_roots に該当ドキュメントを追加してから再度お試しください。"
-                ),
-                sources=(),
             )
         # R1-C-1: visible_feature_ids は ACL の独立クエリから取得する。
         # ``structured_results`` 由来だとトートロジー (常に ok) になるため。
@@ -483,7 +462,15 @@ class AskService:
     async def _resolve_visible_file_ids(
         self, sid: str
     ) -> set[int] | None:
-        """ACL から可視 file_id を取得する (sid 未マップなら ``None``)。"""
+        """ACL から可視 file_id を取得する。
+
+        T24-BV: ``acl_enforce=False`` のとき ACL バイパスして全件可視 (``None``) を返す。
+        PoC / admin 単独運用で acl_cache 未同期のまま /ask が呼ばれると、
+        空 set → search_files が 0 件 → fallback も走らない問題を防ぐ。
+        production (acl_enforce=True) では従来通り fail-closed (空 set)。
+        """
+        if not self._acl_enforce:
+            return None
         if not sid:
             return None
         if self._acl is None:

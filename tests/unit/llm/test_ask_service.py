@@ -162,25 +162,24 @@ def _make_service(
 
 
 @pytest.mark.asyncio
-async def test_ask_no_db_hits_skips_llm_and_returns_no_results() -> None:
-    """T24-BR: features/file_hits/body_hits 全 0 件なら LLM を呼ばずに no_results 返却。
+async def test_ask_no_db_hits_falls_back_to_llm_general_knowledge() -> None:
+    """T24-BV: DB hit 0 件でも LLM フォールバック呼出を実行 (T24-BR 撤回)。
 
-    ユーザ要件: 「DB (指定フォルダ内の情報) に存在しない情報を AI 推論で答えない」
+    ユーザ要件変更: 「DB にない場合でも AI 一般知識として回答してよい」
+    prompt 側で「DB 該当なし」「一般知識として」の H2 セクションを必ず出力させる。
     """
-    llm = FakeLlmAdapter(response_answer="この応答は呼ばれないはず")
+    llm = FakeLlmAdapter(response_answer="## DB 状況\n該当なし\n\n## 一般知識としての回答\n...")
     service, _, _, audit = _make_service(llm=llm, hits=[], visible={10})
     report = await service.ask("DB に無い質問", requesting_sid=SID, user_id=42)
 
-    # LLM は呼ばれていない (固定文言で no_results を返す)
-    assert llm.last_request is None
-    assert report.status == "no_results"
-    assert report.response is None
-    assert report.reason is not None
-    assert "登録済みフォルダ" in report.reason
-    assert "AI による一般知識からの推論は行いません" in report.reason
-    # 監査記録: allowed=True (拒否ではなく「該当なし」を返したため)
+    # LLM が呼ばれている (structured_results=() のまま渡される)
+    assert llm.last_request is not None
+    assert llm.last_request.structured_results == ()
+    assert report.status == "ok"
+    assert report.response is not None
+    # 監査記録: allowed=True (正常 ok 応答)
     assert any(
-        e["action"] == "ask" and e["allowed"] is True and "no_results" in str(e)
+        e["action"] == "ask" and e["allowed"] is True
         for e in audit.events
     )
 

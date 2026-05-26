@@ -94,6 +94,6 @@ site/
 .playwright-mcp/
 
 # T24-BM-a: プレゼン生成物 (PowerPoint バイナリ)
-# Gemini Canvas でエクスポートされた .pptx は diff 不可なため除外
-# 構成案 (.md) は docs/presentations/0*_*.md として版管理する
-docs/presentations/*.pptx
+# (撤回) T24-BV-5 ユーザ要望で pptx も含めて版管理することに変更。
+# 構成案 (.md) と pptx の両方を docs/presentations/ で管理する。
+# diff が困難なバイナリは Git LFS 化を将来検討する。
